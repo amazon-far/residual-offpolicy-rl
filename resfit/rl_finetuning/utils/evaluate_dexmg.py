@@ -146,6 +146,11 @@ def run_dexmg_evaluation(
 
     num_envs: int = env.num_envs if hasattr(env, "num_envs") else 1
 
+    # Give each environment a fixed share of the episodes. Counting the first episodes to finish
+    # favors short episodes when successes end early and failures run to the time limit.
+    episode_targets: list[int] = [(num_episodes + env_idx) // num_envs for env_idx in range(num_envs)]
+    episode_counts: list[int] = [0] * num_envs
+
     # Per-environment episode buffers ----------------------------------
     ep_rewards: list[list[float]] = [[] for _ in range(num_envs)]
     ep_q_preds: list[list[float]] = [[] for _ in range(num_envs)]
@@ -197,12 +202,16 @@ def run_dexmg_evaluation(
         if save_video and frame_buffer is not None:
             frame = env.render()
             for env_idx in range(num_envs):
-                frame_buffer[env_idx].append(frame[env_idx])
+                if episode_counts[env_idx] < episode_targets[env_idx]:
+                    frame_buffer[env_idx].append(frame[env_idx])
 
         # --------------------------------------------------------------
         # 3. Per-environment bookkeeping -------------------------------
         # --------------------------------------------------------------
         for env_idx in range(num_envs):
+            if episode_counts[env_idx] >= episode_targets[env_idx]:
+                continue  # this environment has run its share; what it does now is not counted
+
             ep_rewards[env_idx].append(reward[env_idx].item())
             ep_q_preds[env_idx].append(q_pred[env_idx].item())
 
@@ -251,6 +260,7 @@ def run_dexmg_evaluation(
                 ep_rewards[env_idx].clear()
                 ep_q_preds[env_idx].clear()
 
+                episode_counts[env_idx] += 1
                 done_episodes += 1
 
                 if done_episodes == num_episodes:
