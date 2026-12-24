@@ -294,6 +294,11 @@ def _run_rollouts(
     done_episodes = 0
     total_steps = 0
 
+    # Give each environment a fixed share of the episodes. Counting the first episodes to finish
+    # favors short episodes when successes end early and failures run to the time limit.
+    episode_targets = [(num_episodes + env_idx) // num_parallel_envs for env_idx in range(num_parallel_envs)]
+    episode_counts = [0] * num_parallel_envs
+
     start_time = time.perf_counter()
 
     logger.info(f"Running rollouts with environment: {env_name}")
@@ -330,7 +335,8 @@ def _run_rollouts(
 
         frames = env.render()
         for env_idx in range(num_parallel_envs):
-            episode_frames[env_idx].append(frames[env_idx])
+            if episode_counts[env_idx] < episode_targets[env_idx]:
+                episode_frames[env_idx].append(frames[env_idx])
             episode_steps[env_idx] += 1
 
         total_steps += num_parallel_envs
@@ -347,7 +353,11 @@ def _run_rollouts(
             # Annotate and write frames for completed episodes immediately
             for env_idx in terminated_envs:
                 env_idx_int = env_idx.item()
+                if episode_counts[env_idx_int] >= episode_targets[env_idx_int]:
+                    continue  # this environment has run its share; what it does now is not counted
+
                 is_success = env_idx in success_envs
+                episode_counts[env_idx_int] += 1
                 done_episodes += 1
                 successes += int(is_success)
 
