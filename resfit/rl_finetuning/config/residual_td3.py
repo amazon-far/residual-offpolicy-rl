@@ -235,6 +235,36 @@ class ResidualTD3CoffeeConfig(ResidualTD3BoxCleanConfig):
         )
     )
 
+
+@dataclass
+class ResidualTD3PouringConfig(ResidualTD3BoxCleanConfig):
+    task: str = "TwoArmPouring"
+
+    rl_camera: list[str] = field(
+        default_factory=lambda: [
+            "observation.images.agentview",
+            "observation.images.robot0_eye_in_left_hand",
+            "observation.images.robot0_eye_in_right_hand",
+        ]
+    )
+
+    wandb: WandBConfig = field(default_factory=lambda: WandBConfig(project="dexmg-pouring-residual-td3"))
+
+    offline_data: OfflineDataConfig = field(
+        default_factory=lambda: OfflineDataConfig(
+            name="ankile/dexmg-two-arm-pouring",
+            num_episodes=1_000,
+        )
+    )
+    base_policy: BasePolicyConfig = field(
+        default_factory=lambda: BasePolicyConfig(
+            pretrained_path="TODO",
+            wt_type="best",
+            wt_version="latest",
+        )
+    )
+
+
 @dataclass
 class ResidualTD3TwoArmCanSortConfig(ResidualTD3BoxCleanConfig):
     task: str = "TwoArmCanSortRandom"
@@ -273,4 +303,5 @@ cs.store(name="residual_td3_can_config", node=ResidualTD3CanConfig)
 cs.store(name="residual_td3_square_config", node=ResidualTD3SquareConfig)
 cs.store(name="residual_td3_box_clean_config", node=ResidualTD3BoxCleanConfig)
 cs.store(name="residual_td3_coffee_config", node=ResidualTD3CoffeeConfig)
+cs.store(name="residual_td3_pouring_config", node=ResidualTD3PouringConfig)
 cs.store(name="residual_td3_two_arm_cansort_config", node=ResidualTD3TwoArmCanSortConfig)

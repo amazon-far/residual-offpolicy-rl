@@ -85,6 +85,6 @@ uv run python -m resfit.rl_finetuning.scripts.train_residual_td3 \
     log_freq=100 \
     wandb.project=residual_td3 \
     wandb.mode=online \
-    wandb.run_name=reproduce_box_cleanup \
+    wandb.name=reproduce_box_cleanup \
     debug=false
 ```
