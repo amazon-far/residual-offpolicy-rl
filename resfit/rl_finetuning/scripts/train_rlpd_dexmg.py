@@ -28,15 +28,15 @@ from pathlib import Path
 import hydra
 import numpy as np
 import torch
-from lerobot.datasets.lerobot_dataset import LeRobotDataset
+from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
 from omegaconf import OmegaConf
 from tensordict import TensorDict
-from torch.utils.data import DataLoader
 from torchrl.data import LazyTensorStorage, RandomSampler, ReplayBuffer
 from tqdm import tqdm
 
 import wandb
 from resfit.dexmg.environments.dexmg import create_vectorized_env
+from resfit.lerobot.dataset.fast_dataset import iter_episodes_torchcodec
 from resfit.rl_finetuning.config.rlpd import RLPDDexmgConfig
 from resfit.rl_finetuning.off_policy.common_utils import utils
 from resfit.rl_finetuning.off_policy.rl.q_agent import QAgent
@@ -260,15 +260,15 @@ def main(cfg: RLPDDexmgConfig):
     # ---------------------------------------------------------------------
     # Action and State Normalization Setup --------------------------------
     # ---------------------------------------------------------------------
-    # Load dataset to get normalization statistics
-    print("Loading dataset for normalization statistics...")
-    dataset = LeRobotDataset(cfg.offline_data.name)
+    # Load dataset metadata to get normalization statistics (reused for offline buffer population)
+    print("Loading dataset metadata for normalization statistics...")
+    dataset_meta = LeRobotDatasetMetadata(cfg.offline_data.name)
 
     # Create action scaler from dataset statistics
     # Note: For standard RLPD, we use action_scale=0.0 for the ActionScaler (no range expansion)
     # but the actor itself uses action_scale=1.0 (from config) to produce full-scale actions
     action_scaler = ActionScaler.from_dataset_stats(
-        action_stats=dataset.meta.stats["action"],
+        action_stats=dataset_meta.stats["action"],
         action_scale=0.0,  # No expansion for standard RL (unlike residual RL)
         min_range_per_dim=1e-1,  # Same safeguard as residual RL
         device=device,
@@ -276,7 +276,7 @@ def main(cfg: RLPDDexmgConfig):
 
     # Create state standardizer from dataset statistics
     state_standardizer = StateStandardizer.from_dataset_stats(
-        state_stats=dataset.meta.stats["observation.state"],
+        state_stats=dataset_meta.stats["observation.state"],
         min_std=1e-1,  # Same safeguard as residual RL
         device=device,
     )
@@ -401,88 +401,81 @@ def main(cfg: RLPDDexmgConfig):
     # ------------------------------------------------------------------
 
     def _populate_offline_buffer(
-        dataset_name: str,
+        dataset_meta: LeRobotDatasetMetadata,
         rb: ReplayBuffer,
         image_keys: list[str],
         action_scaler: ActionScaler,
         state_standardizer: StateStandardizer,
         num_episodes: int | None = None,
     ) -> int:
-        """Iterates through *dataset* sequentially, converts consecutive frames
+        """Iterates through episodes sequentially via TorchCodec, converts consecutive frames
         into (s, a, r, s', done) transitions and pushes them into *rb*.
 
         Returns the number of transitions added.
         """
-        dataset = LeRobotDataset(dataset_name)
-        loader = DataLoader(dataset, batch_size=1, shuffle=False, num_workers=0)
-        episode_cache: dict[int, dict] = {}
+        n_eps = (
+            dataset_meta.total_episodes
+            if num_episodes is None
+            else min(num_episodes, dataset_meta.total_episodes)
+        )
         transitions = 0
 
-        for sample in tqdm(loader, desc="Processing offline dataset"):
-            # note: this goes through each episode in order
-            # within each episode, it goes through steps in order
-            # and `frame_idx` indicates the step number within each episode
-            ep_idx = int(sample["episode_index"].item())
-            if num_episodes is not None and ep_idx == num_episodes:
-                break
+        for ep in tqdm(
+            iter_episodes_torchcodec(
+                dataset_meta,
+                image_keys=image_keys,
+                num_episodes=num_episodes,
+            ),
+            total=n_eps,
+            desc="Processing offline dataset",
+        ):
+            ep_len = ep["length"]
+            if ep_len == 0:
+                continue
 
-            # ------------------------------------------------------------------
-            # Build observation for the *current* frame ------------------------
-            # ------------------------------------------------------------------
-            obs_state = sample["observation.state"].float().squeeze(0)  # (obs_dim,)
-            # Apply state standardization
-            obs_state = state_standardizer.standardize(obs_state)
+            # Batch-normalize the whole episode once on CPU
+            states_std = state_standardizer.standardize(ep["observation.state"].float())
+            actions_scaled = action_scaler.scale(ep["action"].float())
+            dones = ep["next.done"]
 
-            curr_obs = {
-                "observation.state": obs_state,
-            }
-            for k in image_keys:
-                curr_obs[k] = sample[k].squeeze(0)  # (c, h, w) float 0 to 1
+            prev_obs = None
+            prev_action = None
 
-            # Convert images to uint8 for memory-efficient storage
-            to_uint8(curr_obs, image_keys)
+            for t in range(ep_len):
+                # Images from iter_episodes_torchcodec are already uint8
+                curr_obs = {
+                    "observation.state": states_std[t],
+                }
+                for k in image_keys:
+                    curr_obs[k] = ep[k][t]
 
-            # Apply action scaling to normalize to [-1, 1]
-            curr_action = sample["action"].float().squeeze(0)  # (ac_dim,)
-            curr_action = action_scaler.scale(curr_action)
+                curr_action = actions_scaled[t]
+                # "next.done" tells us if the **next** frame will terminate the episode
+                done_flag = bool(dones[t].item())
 
-            # "next.done" tells us if the **next** frame will terminate the episode
-            done_flag = bool(sample["next.done"].item())
+                # Pair with previous frame in this episode (one transition per rb.add for MultiStepTransform)
+                if prev_obs is not None:
+                    transition = TensorDict(
+                        {
+                            "obs": TensorDict(prev_obs, batch_size=[]),
+                            "action": prev_action,
+                            "next": TensorDict(
+                                {
+                                    "obs": TensorDict(curr_obs, batch_size=[]),
+                                    "done": torch.tensor(done_flag, dtype=torch.bool),
+                                    "reward": torch.tensor(float(done_flag), dtype=torch.float32),
+                                },
+                                batch_size=[],
+                            ),
+                        },
+                        batch_size=[],
+                    ).unsqueeze(0)
 
-            # ------------------------------------------------------------------
-            # If we already cached the *previous* frame for this episode we can
-            # create a transition now.
-            # ------------------------------------------------------------------
-            if ep_idx in episode_cache:
-                prev = episode_cache[ep_idx]
+                    rb.add(transition)
+                    transitions += 1
 
-                transition = TensorDict(
-                    {
-                        "obs": TensorDict(prev["obs"], batch_size=[]),
-                        "action": prev["action"],
-                        "next": TensorDict(
-                            {
-                                "obs": TensorDict(curr_obs, batch_size=[]),
-                                "done": torch.tensor(done_flag, dtype=torch.bool),
-                                "reward": torch.tensor(float(done_flag), dtype=torch.float32),
-                            },
-                            batch_size=[],
-                        ),
-                    },
-                    batch_size=[],
-                ).unsqueeze(0)
-
-                rb.add(transition)
-
-                transitions += 1
-
-            # Cache current frame for pairing with the next one ---------------
-            episode_cache[ep_idx] = {
-                "obs": curr_obs,
-                "action": curr_action,
-                "done": done_flag,
-                "step_id": sample["frame_index"].item(),
-            }
+                prev_obs = curr_obs
+                prev_action = curr_action
 
         return transitions
 
@@ -530,7 +523,7 @@ def main(cfg: RLPDDexmgConfig):
 
     if not loaded_from_cache:
         added = _populate_offline_buffer(
-            dataset_name=cfg.offline_data.name,
+            dataset_meta=dataset_meta,
             rb=offline_rb,
             image_keys=image_keys,
             action_scaler=action_scaler,
@@ -607,8 +600,19 @@ def main(cfg: RLPDDexmgConfig):
     global_step = 0  # Let's not count the warm-up phase for training
     best_eval_success_rate = 0.0
     eval_metrics = {}  # Initialize eval metrics
+    last_logged_metrics: dict = {}
     training_cum_time = 0.0
     train_start_time = time.time()
+
+    def _will_log_before_next_update(step: int) -> bool:
+        if step % cfg.log_freq == 0:
+            return True
+        s = step + cfg.num_envs
+        while s % cfg.algo.update_every_n_steps != 0:
+            if s % cfg.log_freq == 0:
+                return True
+            s += cfg.num_envs
+        return False
 
     while global_step < cfg.algo.total_timesteps:
         iter_start = time.time()
@@ -685,6 +689,7 @@ def main(cfg: RLPDDexmgConfig):
         # (4) Updates -------------------------------------------------------
         # ------------------------------------------------------------------
         if global_step % cfg.algo.update_every_n_steps == 0:
+            log_this_cycle = _will_log_before_next_update(global_step)
             for i in range(cfg.algo.num_updates_per_iteration):
                 # --------------------------------------------------------------
                 # Sample mixed online/offline batch
@@ -703,16 +708,27 @@ def main(cfg: RLPDDexmgConfig):
                 batch = torch.cat([online_batch, offline_batch], dim=0)
 
                 update_actor = i == cfg.algo.num_updates_per_iteration - 1
+                should_log = log_this_cycle and update_actor
 
                 bc_batch = None
                 if update_actor and cfg.agent.bc_loss_coef > 0:
                     bc_batch = offline_batch
 
-                metrics = agent.update(batch, stddev, update_actor, bc_batch, ref_agent=agent)
+                metrics = agent.update(
+                    batch,
+                    stddev,
+                    update_actor,
+                    bc_batch,
+                    ref_agent=agent,
+                    log_metrics=should_log,
+                    compute_td_errors=False,
+                )
 
                 # Add batch data metrics
-                metrics["data/batch_terminal_R"] = batch["next"]["reward"][~batch["nonterminal"]].mean()
-                metrics["data/terminal_share"] = (~batch["nonterminal"]).float().mean()
+                if should_log:
+                    metrics["data/batch_terminal_R"] = batch["next"]["reward"][~batch["nonterminal"]].mean().item()
+                    metrics["data/terminal_share"] = (~batch["nonterminal"]).float().mean().item()
+                    last_logged_metrics = metrics
 
             # Step LR schedulers during warmup
             if global_step < cfg.agent.lr_warmup_steps:
@@ -740,12 +756,12 @@ def main(cfg: RLPDDexmgConfig):
             }
 
             # Add metrics, filtering out internal data
-            filtered_metrics = {k: v for k, v in metrics.items() if not k.startswith("_")}
+            filtered_metrics = {k: v for k, v in last_logged_metrics.items() if not k.startswith("_")}
             log_dict.update(filtered_metrics)
 
             # Compute action statistics only when logging (for regular RLPD, these are the policy actions)
-            if "_actions" in metrics:
-                actions = metrics["_actions"]
+            if "_actions" in last_logged_metrics:
+                actions = last_logged_metrics["_actions"]
                 # Compute L1/L2 magnitudes (only during logging to save computation)
                 action_l1_magnitude = torch.mean(torch.abs(actions)).item()
                 action_l2_magnitude = torch.mean(torch.square(actions)).item()
@@ -758,8 +774,8 @@ def main(cfg: RLPDDexmgConfig):
                 action_l2_magnitude = None
 
             # Add Q values histogram when available
-            if "_target_q" in metrics:
-                target_q = metrics["_target_q"]
+            if "_target_q" in last_logged_metrics:
+                target_q = last_logged_metrics["_target_q"]
                 log_dict["histograms/critic_qt"] = wandb.Histogram(target_q.numpy().reshape(-1))
 
             # Only log encoder LR if encoder is not frozen
@@ -771,23 +787,30 @@ def main(cfg: RLPDDexmgConfig):
             # Enhanced print statement with action magnitudes, gradient norms, and actor LR
             current_actor_lr = agent.actor_opt.param_groups[0]["lr"]
 
-            actor_loss_str = f"actor_loss_base={metrics['train/actor_loss_base']:.4f}"
-
-            print_msg = (
-                f"[{global_step}] {actor_loss_str} "
-                f"critic_loss={metrics['train/critic_loss']:.4f} "
-                f"actor_lr={current_actor_lr:.2e}"
-            )
+            if "train/actor_loss_base" in last_logged_metrics and "train/critic_loss" in last_logged_metrics:
+                actor_loss_str = f"actor_loss_base={last_logged_metrics['train/actor_loss_base']:.4f}"
+                print_msg = (
+                    f"[{global_step}] {actor_loss_str} "
+                    f"critic_loss={last_logged_metrics['train/critic_loss']:.4f} "
+                    f"actor_lr={current_actor_lr:.2e}"
+                )
+            elif "train/critic_loss" in last_logged_metrics:
+                print_msg = (
+                    f"[{global_step}] critic_loss={last_logged_metrics['train/critic_loss']:.4f} "
+                    f"actor_lr={current_actor_lr:.2e}"
+                )
+            else:
+                print_msg = f"[{global_step}] actor_lr={current_actor_lr:.2e} (no updates yet)"
             if action_l1_magnitude is not None and action_l2_magnitude is not None:
                 print_msg += f" action_l1={action_l1_magnitude:.4f} action_l2={action_l2_magnitude:.4f}"
 
             # Add gradient norms to print statement
-            if "train/actor_grad_norm" in metrics:
-                print_msg += f" actor_grad_norm={metrics['train/actor_grad_norm']:.4f}"
+            if "train/actor_grad_norm" in last_logged_metrics:
+                print_msg += f" actor_grad_norm={last_logged_metrics['train/actor_grad_norm']:.4f}"
 
             # Add L2 penalty if active
-            if "train/actor_l2_penalty" in metrics:
-                print_msg += f" l2_penalty={metrics['train/actor_l2_penalty']:.4f}"
+            if "train/actor_l2_penalty" in last_logged_metrics:
+                print_msg += f" l2_penalty={last_logged_metrics['train/actor_l2_penalty']:.4f}"
 
             print(print_msg)
 

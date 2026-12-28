@@ -299,9 +299,9 @@ class Critic(nn.Module):
         # (B,K) * (K,) → (B,)
         return (probs * support).sum(-1, keepdim=True)  # E[z]
 
-    def forward(self, feat, prop, act, *, return_logits: bool = False):
+    def forward(self, feat, prop, act, *, return_logits: bool = False, head_indices: torch.Tensor | None = None):
         # logits_per_head: [num_q, B, out_dim] where out_dim is either 1 or K (bins)
-        logits_per_head = self.q_ensemble(feat, prop, act)
+        logits_per_head = self.q_ensemble(feat, prop, act, head_indices=head_indices)
 
         if self.loss_cfg.type == "hl_gauss":
             # expectation over bin centers → scalar Q, done per head
@@ -328,16 +328,14 @@ class Critic(nn.Module):
     def q_value(self, feat, prop, act):
         """
         Returns the Q-value for a given feature, property, and action.
-        I.e., gets all Q-values, subsets them, and returns the min.
+        Subsets the Q-heads before running vmap and returns the min.
         Used for critic loss computation (uses configurable min_q_heads).
         """
-        # Get the Q-values for all heads
-        q_out = self.forward(feat, prop, act)
-
         # Take min over random subset of heads (configurable via min_q_heads)
-        num_heads = min(self.cfg.min_q_heads, q_out.shape[0])
-        idx = torch.randperm(q_out.shape[0], device=q_out.device)[:num_heads]
-        return torch.min(q_out.index_select(0, idx), dim=0).values
+        num_heads = min(self.cfg.min_q_heads, self.q_ensemble.num_heads)
+        idx = torch.randperm(self.q_ensemble.num_heads, device=feat.device)[:num_heads]
+        q_out = self.forward(feat, prop, act, head_indices=idx)
+        return torch.min(q_out, dim=0).values
 
     def q_value_for_policy(self, feat, prop, act):
         """
@@ -347,18 +345,18 @@ class Critic(nn.Module):
         - "min_random_pair": min of configurable number of random heads (conservative variant)
         - "q1": just use q1 from ensemble (standard TD3 approach)
         """
-        # Get the Q-values for all heads
-        q_out = self.forward(feat, prop, act)
-
         if self.cfg.policy_gradient_type == "ensemble_mean":
             # Take mean over all heads (standard RED-Q approach)
-            return q_out.mean(dim=0)
+            return self.forward(feat, prop, act).mean(dim=0)
         if self.cfg.policy_gradient_type == "min_random_pair":
             # Take min over random subset of heads (configurable via min_q_heads)
-            num_heads = min(self.cfg.min_q_heads, q_out.shape[0])
-            idx = torch.randperm(q_out.shape[0], device=q_out.device)[:num_heads]
-            return torch.min(q_out.index_select(0, idx), dim=0).values
+            num_heads = min(self.cfg.min_q_heads, self.q_ensemble.num_heads)
+            idx = torch.randperm(self.q_ensemble.num_heads, device=feat.device)[:num_heads]
+            q_out = self.forward(feat, prop, act, head_indices=idx)
+            return torch.min(q_out, dim=0).values
         if self.cfg.policy_gradient_type == "q1":
+            idx = torch.zeros(1, dtype=torch.long, device=feat.device)
+            q_out = self.forward(feat, prop, act, head_indices=idx)
             return q_out[0]
         raise ValueError(f"Unknown policy_gradient_type: {self.cfg.policy_gradient_type}")
 
@@ -573,20 +571,35 @@ class SpatialEmbQEnsemble(nn.Module):
             z = torch.cat((z, prop, action), dim=-1)
         return z
 
-    def forward(self, feat: torch.Tensor, prop: torch.Tensor, action: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        feat: torch.Tensor,
+        prop: torch.Tensor,
+        action: torch.Tensor,
+        head_indices: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         z = self._compute_trunk(feat, prop, action)  # [batch_size, input_dim]
 
         # Reconstruct params/buffers from registered tensors (ensures proper device placement)
         current_params = {}
         current_buffers = {}
 
-        for name in self.params:
-            param_name = f"_vmap_param_{name.replace('.', '_')}"
-            current_params[name] = getattr(self, param_name)
+        if head_indices is not None:
+            for name in self.params:
+                param_name = f"_vmap_param_{name.replace('.', '_')}"
+                current_params[name] = getattr(self, param_name).index_select(0, head_indices)
 
-        for name in self.buffers:
-            buffer_name = f"_vmap_buffer_{name.replace('.', '_')}"
-            current_buffers[name] = getattr(self, buffer_name)
+            for name in self.buffers:
+                buffer_name = f"_vmap_buffer_{name.replace('.', '_')}"
+                current_buffers[name] = getattr(self, buffer_name).index_select(0, head_indices)
+        else:
+            for name in self.params:
+                param_name = f"_vmap_param_{name.replace('.', '_')}"
+                current_params[name] = getattr(self, param_name)
+
+            for name in self.buffers:
+                buffer_name = f"_vmap_buffer_{name.replace('.', '_')}"
+                current_buffers[name] = getattr(self, buffer_name)
 
         def f_one_head(p, b, z_input):
             # p, b are the param/buffer for one head; z_input is [B, in_dim]

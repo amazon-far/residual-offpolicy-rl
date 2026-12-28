@@ -161,11 +161,6 @@ class ACTPolicy(PreTrainedPolicy):
         """
         self.eval()
 
-        batch = self.normalize_inputs(batch)
-        if self.config.image_features:
-            batch = dict(batch)  # shallow copy so that adding a key doesn't modify the original
-            batch["observation.images"] = [batch[key] for key in self.config.image_features]
-
         # Pick any tensor in the batch dictionary to determine the batch dimension. Some entries
         # (e.g. "observation.images") are *lists* of tensors, so we skip those.
         batch_size = None
@@ -181,6 +176,11 @@ class ACTPolicy(PreTrainedPolicy):
         # Case 1: temporal ensembling (n_action_steps must be 1 in this mode)
         # ------------------------------------------------------------------
         if self.config.temporal_ensemble_coeff is not None:
+            batch = self.normalize_inputs(batch)
+            if self.config.image_features:
+                batch = dict(batch)  # shallow copy so that adding a key doesn't modify the original
+                batch["observation.images"] = [batch[key] for key in self.config.image_features]
+
             # Ensure we have an ensembler per environment.
             self._ensure_temporal_ensemblers(batch_size)
 
@@ -204,6 +204,11 @@ class ACTPolicy(PreTrainedPolicy):
         # Identify environments that require a new action chunk (empty queue).
         envs_needing_chunk = [idx for idx, q in enumerate(self._action_queues) if len(q) == 0]
         if envs_needing_chunk:
+            batch = self.normalize_inputs(batch)
+            if self.config.image_features:
+                batch = dict(batch)  # shallow copy so that adding a key doesn't modify the original
+                batch["observation.images"] = [batch[key] for key in self.config.image_features]
+
             # Forward the entire batch once- cheaper than slicing inputs multiple times.
             # We only *use* the chunks for envs with empty queues.
             actions_seq = self.model(batch)[0][:, : self.config.n_action_steps]  # (B, n_steps, act_dim)
@@ -230,7 +235,7 @@ class ACTPolicy(PreTrainedPolicy):
         actions = self.normalize_targets({"action": actions})["action"]
         return actions  # noqa: RET504
 
-    def forward(self, batch: dict[str, Tensor]) -> tuple[Tensor, dict]:
+    def forward(self, batch: dict[str, Tensor], *, compute_loss_dict: bool = True) -> tuple[Tensor, dict]:
         """Run the batch through the model and compute the loss for training or validation."""
         batch = self.normalize_inputs(batch)
         if self.config.image_features:
@@ -244,14 +249,15 @@ class ACTPolicy(PreTrainedPolicy):
             F.l1_loss(batch["action"], actions_hat, reduction="none") * ~batch["action_is_pad"].unsqueeze(-1)
         ).mean()
 
-        loss_dict = {"l1_loss": l1_loss.item()}
+        loss_dict = {"l1_loss": l1_loss.item()} if compute_loss_dict else {}
         if self.config.use_vae:
             # Calculate Dₖₗ(latent_pdf || standard_normal). Note: After computing the KL-divergence for
             # each dimension independently, we sum over the latent dimension to get the total
             # KL-divergence per batch element, then take the mean over the batch.
             # (See App. B of https://arxiv.org/abs/1312.6114 for more details).
             mean_kld = (-0.5 * (1 + log_sigma_x2_hat - mu_hat.pow(2) - (log_sigma_x2_hat).exp())).sum(-1).mean()
-            loss_dict["kld_loss"] = mean_kld.item()
+            if compute_loss_dict:
+                loss_dict["kld_loss"] = mean_kld.item()
             loss = l1_loss + mean_kld * self.config.kl_weight
         else:
             loss = l1_loss
@@ -490,8 +496,13 @@ class ACT(nn.Module):
 
         if "observation.images" in batch:
             batch_size = batch["observation.images"][0].shape[0]
-        else:
+            device = batch["observation.images"][0].device
+        elif "observation.environment_state" in batch:
             batch_size = batch["observation.environment_state"].shape[0]
+            device = batch["observation.environment_state"].device
+        else:
+            batch_size = batch["observation.state"].shape[0]
+            device = batch["observation.state"].device
 
         # Prepare the latent for input to the transformer encoder.
         if self.config.use_vae and "action" in batch:
@@ -518,7 +529,7 @@ class ACT(nn.Module):
             cls_joint_is_pad = torch.full(
                 (batch_size, 2 if self.config.robot_state_feature else 1),
                 False,
-                device=batch["observation.state"].device,
+                device=device,
             )
             key_padding_mask = torch.cat([cls_joint_is_pad, batch["action_is_pad"]], axis=1)  # (bs, seq+1 or 2)
 
@@ -538,10 +549,7 @@ class ACT(nn.Module):
         else:
             # When not using the VAE encoder, we set the latent to be all zeros.
             mu = log_sigma_x2 = None
-            # TODO(rcadene, alexander-soare): remove call to `.to` to speedup forward ; precompute and use buffer
-            latent_sample = torch.zeros([batch_size, self.config.latent_dim], dtype=torch.float32).to(
-                batch["observation.state"].device
-            )
+            latent_sample = torch.zeros((batch_size, self.config.latent_dim), dtype=torch.float32, device=device)
 
         # Prepare transformer encoder inputs.
         encoder_in_tokens = [self.encoder_latent_input_proj(latent_sample)]

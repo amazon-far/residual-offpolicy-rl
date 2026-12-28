@@ -5,12 +5,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import queue
+import threading
 
 import imageio
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 import wandb
 from resfit.dexmg.environments.dexmg import VectorizedEnvWrapper
@@ -145,6 +147,8 @@ def run_dexmg_evaluation(
     agent.eval()
 
     num_envs: int = env.num_envs if hasattr(env, "num_envs") else 1
+    need_q_pred: bool = save_video or save_q_plots
+    record_video: bool = save_video and run_name is not None
 
     # Per-environment episode buffers ----------------------------------
     ep_rewards: list[list[float]] = [[] for _ in range(num_envs)]
@@ -157,107 +161,184 @@ def run_dexmg_evaluation(
     all_q_trajectories: list[list[float]] = []  # Store Q-trajectories for all episodes
     all_episode_lengths: list[int] = []  # Store episode lengths for plotting
 
-    # Video buffers -----------------------------------------------------
-    frame_buffer: list[list[np.ndarray]] | None = [[] for _ in range(num_envs)] if save_video else None
-    all_frames: list[np.ndarray] | None = [] if save_video else None
+    # Video buffers & async FIFO writer thread --------------------------
+    frame_buffer: list[list[np.ndarray]] | None = [[] for _ in range(num_envs)] if record_video else None
+    video_path: Path | None = None
+    video_queue: queue.Queue | None = None
+    video_thread: threading.Thread | None = None
+    worker_error: list[BaseException] = []
 
     done_episodes = 0
     obs, _ = env.reset()
 
-    # Initialize progress display with dots
+    # Initialize progress display with dots before starting the background writer thread
     progress_dots = ["."] * num_episodes
     print(f"Evaluating {num_episodes} episodes: {''.join(progress_dots)}", end="", flush=True)
 
-    while done_episodes < num_episodes:
-        # --------------------------------------------------------------
-        # 1. Policy inference + Q-value prediction ---------------------
-        # --------------------------------------------------------------
-        with torch.no_grad():
-            actions = q_actions = agent.act(obs, eval_mode=True, stddev=0.0, cpu=False)
+    if record_video:
+        parent = Path(str(output_dir or "outputs")) / run_name.split("__")[0]
+        parent.mkdir(parents=True, exist_ok=True)
+        vid_name = f"eval_{run_name}_step_{global_step if global_step is not None else 'NA'}.mp4"
+        video_path = parent / vid_name
+        fps_val = getattr(env, "fps", 20)
+        video_font = ImageFont.load_default()
+        video_queue = queue.Queue(maxsize=16)
 
-            # Build features on-the-fly to obtain Q-predictions --------
-            obs_q = {k: v.clone() if isinstance(v, torch.Tensor) else v for k, v in obs.items()}
-            obs_q["feat"] = agent._encode(obs_q, augment=False)
-
-            # For Q-value computation, use combined action and clamp to [-1, 1] (consistent with training)
-            if agent.residual_actor:
-                q_actions = torch.clamp(obs["observation.base_action"] + actions, -1.0, 1.0)
-
-            q_pred = (
-                agent.critic.q_value(obs_q["feat"], obs_q["observation.state"], q_actions).detach().cpu().squeeze(-1)
-            )
-
-        # --------------------------------------------------------------
-        # 2. Environment step ------------------------------------------
-        # --------------------------------------------------------------
-        next_obs, reward, terminated, truncated, _ = env.step(actions)
-        done_flags = terminated | truncated
-
-        # Capture frames ------------------------------------------------
-        if save_video and frame_buffer is not None:
-            frame = env.render()
-            for env_idx in range(num_envs):
-                frame_buffer[env_idx].append(frame[env_idx])
-
-        # --------------------------------------------------------------
-        # 3. Per-environment bookkeeping -------------------------------
-        # --------------------------------------------------------------
-        for env_idx in range(num_envs):
-            ep_rewards[env_idx].append(reward[env_idx].item())
-            ep_q_preds[env_idx].append(q_pred[env_idx].item())
-
-            if done_flags[env_idx]:
-                # Episode finished -- aggregate results ----------------
-                ep_return = float(sum(ep_rewards[env_idx]))
-                is_success = bool(reward[env_idx].item() == 1.0)
-
-                # Update progress display
-                progress_dots[done_episodes] = "✓" if is_success else "✗"
-                print(f"\rEvaluating {num_episodes} episodes: {''.join(progress_dots)}", end="", flush=True)
-
-                successes.append(is_success)
-                returns.append(ep_return)
-
-                # Store Q-trajectory data for plotting ------------------
-                if save_q_plots:
-                    all_q_trajectories.append(ep_q_preds[env_idx].copy())
-
-                # Always track episode length for successful episodes logging
-                all_episode_lengths.append(len(ep_q_preds[env_idx]))
-
-                # Annotate and flush frames ---------------------------
-                if save_video and frame_buffer is not None and all_frames is not None:
-                    episode_frames = frame_buffer[env_idx]
-                    episode_qs = ep_q_preds[env_idx]
-
-                    episode_global_idx = done_episodes + 1  # 1-based
-
+        def _video_worker() -> None:
+            writer = None
+            try:
+                writer = imageio.get_writer(video_path, fps=fps_val)
+                while True:
+                    item = video_queue.get()
+                    if item is None:
+                        break
+                    episode_frames, env_idx_w, episode_global_idx, is_success_w, episode_qs = item
                     for step_idx, fr in enumerate(episode_frames):
                         annotated_fr = _annotate_frame(
                             fr,
-                            env_idx=env_idx,
+                            env_idx=env_idx_w,
                             episode_num=episode_global_idx,
                             total_episodes=num_episodes,
                             step_idx=step_idx + 1,
-                            is_success=is_success,
+                            is_success=is_success_w,
                             q_value=episode_qs[step_idx],
+                            font=video_font,
                         )
-                        all_frames.append(annotated_fr)
+                        writer.append_data(annotated_fr)
+            except BaseException as exc:
+                worker_error.append(exc)
+                while True:
+                    try:
+                        video_queue.get_nowait()
+                    except queue.Empty:
+                        break
+            finally:
+                if writer is not None:
+                    try:
+                        writer.close()
+                    except BaseException as exc:
+                        if not worker_error:
+                            worker_error.append(exc)
 
-                    # Clear per-episode frame buffer
-                    frame_buffer[env_idx].clear()
+        video_thread = threading.Thread(target=_video_worker, daemon=False)
 
-                # Reset per-env caches --------------------------------
-                ep_rewards[env_idx].clear()
-                ep_q_preds[env_idx].clear()
+    def _enqueue_video(item) -> None:
+        assert video_queue is not None and video_thread is not None
+        while True:
+            if worker_error:
+                raise worker_error[0]
+            try:
+                video_queue.put(item, timeout=0.5)
+                return
+            except queue.Full:
+                if not video_thread.is_alive():
+                    raise RuntimeError("Video writer thread terminated unexpectedly")
 
-                done_episodes += 1
+    if video_thread is not None:
+        video_thread.start()
+    try:
+        while done_episodes < num_episodes:
+            # --------------------------------------------------------------
+            # 1. Policy inference + optional Q-value prediction ------------
+            # --------------------------------------------------------------
+            with torch.no_grad():
+                if need_q_pred:
+                    actions, feat = agent.act(obs, eval_mode=True, stddev=0.0, cpu=False, return_feat=True)
 
-                if done_episodes == num_episodes:
+                    # For Q-value computation, use combined action and clamp to [-1, 1] (consistent with training)
+                    q_actions = (
+                        torch.clamp(obs["observation.base_action"] + actions, -1.0, 1.0)
+                        if agent.residual_actor
+                        else actions
+                    )
+
+                    q_pred = agent.critic.q_value(feat, obs["observation.state"], q_actions).detach().squeeze(-1)
+                else:
+                    actions = agent.act(obs, eval_mode=True, stddev=0.0, cpu=False)
+                    q_pred = None
+
+            # --------------------------------------------------------------
+            # 2. Environment step ------------------------------------------
+            # --------------------------------------------------------------
+            next_obs, reward, terminated, truncated, _ = env.step(actions)
+            done_flags = terminated | truncated
+
+            # Capture frames ------------------------------------------------
+            if record_video and frame_buffer is not None:
+                frame = env.render()
+                for env_idx in range(num_envs):
+                    frame_buffer[env_idx].append(frame[env_idx])
+
+            # --------------------------------------------------------------
+            # 3. Per-environment bookkeeping -------------------------------
+            # --------------------------------------------------------------
+            reward_list = reward.tolist()
+            done_list = done_flags.tolist()
+            q_pred_list = q_pred.tolist() if q_pred is not None else None
+
+            for env_idx in range(num_envs):
+                ep_rewards[env_idx].append(reward_list[env_idx])
+                if q_pred_list is not None:
+                    ep_q_preds[env_idx].append(q_pred_list[env_idx])
+
+                if done_list[env_idx]:
+                    # Episode finished -- aggregate results ----------------
+                    ep_return = float(sum(ep_rewards[env_idx]))
+                    is_success = bool(reward_list[env_idx] == 1.0)
+
+                    # Update progress display
+                    progress_dots[done_episodes] = "✓" if is_success else "✗"
+                    print(f"\rEvaluating {num_episodes} episodes: {''.join(progress_dots)}", end="", flush=True)
+
+                    successes.append(is_success)
+                    returns.append(ep_return)
+
+                    # Store Q-trajectory data for plotting ------------------
+                    if save_q_plots:
+                        all_q_trajectories.append(ep_q_preds[env_idx].copy())
+
+                    # Always track episode length for successful episodes logging
+                    all_episode_lengths.append(len(ep_rewards[env_idx]))
+
+                    # Enqueue frames for background annotation & encoding ---
+                    if record_video and frame_buffer is not None and video_queue is not None:
+                        episode_global_idx = done_episodes + 1  # 1-based
+                        _enqueue_video(
+                            (
+                                frame_buffer[env_idx],
+                                env_idx,
+                                episode_global_idx,
+                                is_success,
+                                ep_q_preds[env_idx].copy(),
+                            )
+                        )
+                        # Allocate fresh list so the queued list is never mutated
+                        frame_buffer[env_idx] = []
+
+                    # Reset per-env caches --------------------------------
+                    ep_rewards[env_idx].clear()
+                    if need_q_pred:
+                        ep_q_preds[env_idx].clear()
+
+                    done_episodes += 1
+
+                    if done_episodes == num_episodes:
+                        break
+
+            # Prepare for next loop ----------------------------------------
+            obs = next_obs
+    finally:
+        if video_thread is not None and video_queue is not None:
+            while video_thread.is_alive():
+                try:
+                    video_queue.put(None, timeout=0.5)
                     break
+                except queue.Full:
+                    continue
+            video_thread.join()
 
-        # Prepare for next loop ----------------------------------------
-        obs = next_obs
+    if worker_error:
+        raise worker_error[0]
 
     print("Done")
 
@@ -311,22 +392,9 @@ def run_dexmg_evaluation(
             wandb.log({"value/q_trajectories": wandb.Image(str(plot_path))}, step=global_step)
 
     # ------------------------------------------------------------------
-    # 6. Video dump + W&B logging --------------------------------------
+    # 6. Video W&B logging (video already written by background worker) -
     # ------------------------------------------------------------------
-    if save_video and all_frames is not None and run_name is not None:
-        parent = Path(str(output_dir or "outputs")) / run_name.split("__")[0]
-        parent.mkdir(parents=True, exist_ok=True)
-
-        vid_name = f"eval_{run_name}_step_{global_step if global_step is not None else 'NA'}.mp4"
-        video_path = parent / vid_name
-
-        fps_val = getattr(env, "fps", 20)
-
-        writer = imageio.get_writer(video_path, fps=fps_val)
-        for fr in all_frames:
-            writer.append_data(fr)
-        writer.close()
-
+    if record_video and video_path is not None:
         if wandb.run is not None:
             wandb.log({"eval/video": wandb.Video(str(video_path), format="mp4")}, step=global_step)
 

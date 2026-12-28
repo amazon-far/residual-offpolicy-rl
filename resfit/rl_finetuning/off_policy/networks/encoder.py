@@ -27,8 +27,8 @@ class VitEncoder(nn.Module):
         self.repr_dim = self.cfg.embed_dim * self.vit.num_patches
 
     def forward(self, obs, flatten=True) -> torch.Tensor:
-        if obs.max() > 5:
-            obs = obs / 255.0
+        if obs.dtype == torch.uint8:
+            obs = obs.float().div_(255.0)
         obs = obs - 0.5
         feats: torch.Tensor = self.vit.forward(obs)
         if flatten:

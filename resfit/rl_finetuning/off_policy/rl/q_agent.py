@@ -107,10 +107,14 @@ class QAgent(nn.Module):
                 param.requires_grad = False
             print("🧊 Encoder parameters frozen - no gradient updates will be performed")
 
+        # Move parameters to target device before constructing fused optimizers
+        self.to(self.cfg.device)
+        use_fused = torch.device(self.cfg.device).type == "cuda"
+
         # Create optimizers (PyTorch will ignore frozen parameters)
-        self.encoder_opt = torch.optim.AdamW(self.encoders.parameters(), lr=self.cfg.critic_lr)
-        self.critic_opt = torch.optim.AdamW(self.critic.parameters(), lr=self.cfg.critic_lr)
-        self.actor_opt = torch.optim.AdamW(self.actor.parameters(), lr=self.cfg.actor_lr)
+        self.encoder_opt = torch.optim.AdamW(self.encoders.parameters(), lr=self.cfg.critic_lr, fused=use_fused)
+        self.critic_opt = torch.optim.AdamW(self.critic.parameters(), lr=self.cfg.critic_lr, fused=use_fused)
+        self.actor_opt = torch.optim.AdamW(self.actor.parameters(), lr=self.cfg.actor_lr, fused=use_fused)
 
         # LR schedulers for warmup (if warmup is enabled)
         self.encoder_scheduler = None
@@ -149,7 +153,6 @@ class QAgent(nn.Module):
 
         self.critic_target.train(False)
         self.train(True)
-        self.to(self.cfg.device)
 
     def _build_encoders(self, obs_shape):
         """Constructs and returns an ``nn.ModuleList`` with one encoder per
@@ -197,6 +200,17 @@ class QAgent(nn.Module):
         idx = torch.randperm(num_heads, device=q_values.device)[:2]
         subset = q_values.index_select(dim=0, index=idx)  # [2, B, 1]
         return subset.min(dim=0).values
+
+    @contextmanager
+    def _freeze_critic(self):
+        params = [p for p in self.critic.parameters() if p.requires_grad]
+        for p in params:
+            p.requires_grad_(False)
+        try:
+            yield
+        finally:
+            for p in params:
+                p.requires_grad_(True)
 
     @contextmanager
     def override_act_method(self, override_method: str):
@@ -248,7 +262,15 @@ class QAgent(nn.Module):
                 obs[k] = v.unsqueeze(0)
         return should_unsqueeze
 
-    def act(self, obs: dict[str, torch.Tensor], *, eval_mode=False, stddev=0.0, cpu=True) -> torch.Tensor:
+    def act(
+        self,
+        obs: dict[str, torch.Tensor],
+        *,
+        eval_mode=False,
+        stddev=0.0,
+        cpu=True,
+        return_feat: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """This function takes tensor and returns actions in tensor"""
         assert not self.training
         assert not self.actor.training
@@ -273,6 +295,12 @@ class QAgent(nn.Module):
         action = action.detach()
         if cpu:
             action = action.cpu()
+
+        if return_feat:
+            feat = obs["feat"].detach()
+            if unsqueezed:
+                feat = feat.squeeze(0)
+            return action, feat
         return action
 
     def _act_default(
@@ -308,6 +336,9 @@ class QAgent(nn.Module):
         next_obs: dict[str, torch.Tensor],
         stddev: float,
         importance_weights: torch.Tensor | None = None,
+        *,
+        log_metrics: bool = True,
+        compute_td_errors: bool = True,
     ):
         with torch.no_grad():
             # use train mode as we use actor dropout
@@ -352,13 +383,15 @@ class QAgent(nn.Module):
 
             # Get next state distribution for C51 target computation
             with torch.no_grad():
-                _, next_logits = self.critic_target(
-                    next_obs["feat"], next_obs["observation.state"], next_action, return_logits=True
-                )
                 # Take min over random subset of heads for next distribution (configurable via min_q_heads)
-                num_heads = min(self.critic.cfg.min_q_heads, next_logits.shape[0])
-                idx = torch.randperm(next_logits.shape[0], device=next_logits.device)[:num_heads]
-                next_logits_min = torch.min(next_logits.index_select(0, idx), dim=0).values
+                num_heads = min(self.critic.cfg.min_q_heads, self.critic_target.q_ensemble.num_heads)
+                idx = torch.randperm(self.critic_target.q_ensemble.num_heads, device=next_obs["feat"].device)[
+                    :num_heads
+                ]
+                _, next_logits = self.critic_target(
+                    next_obs["feat"], next_obs["observation.state"], next_action, return_logits=True, head_indices=idx
+                )
+                next_logits_min = torch.min(next_logits, dim=0).values
                 next_distribution = torch.softmax(next_logits_min, dim=-1)
 
                 # Project the target distribution
@@ -388,33 +421,35 @@ class QAgent(nn.Module):
                 critic_loss = (td_errors**2).mean()
 
         metrics = {}
-        metrics["train/critic_qt"] = target_q.mean().item()
-        metrics["train/critic_loss"] = critic_loss.item()
-        # Store target_q for potential logging (calculated only when needed)
-        metrics["_target_q"] = target_q.detach().cpu()
+        if log_metrics:
+            metrics["train/critic_qt"] = target_q.mean().item()
+            metrics["train/critic_loss"] = critic_loss.item()
+            # Store target_q for potential logging (calculated only when needed)
+            metrics["_target_q"] = target_q.detach().cpu()
+            # Log importance sampling weights for monitoring PER behavior
+            if importance_weights is not None:
+                metrics["train/importance_weights_mean"] = importance_weights.mean().item()
+                metrics["train/importance_weights_std"] = importance_weights.std().item()
+                metrics["train/importance_weights_min"] = importance_weights.min().item()
+                metrics["train/importance_weights_max"] = importance_weights.max().item()
         # Store TD errors for prioritized experience replay
-        if td_errors is not None:
+        if compute_td_errors and td_errors is not None:
             metrics["_td_errors"] = td_errors.detach().cpu()
-        # Log importance sampling weights for monitoring PER behavior
-        if importance_weights is not None:
-            metrics["train/importance_weights_mean"] = importance_weights.mean().item()
-            metrics["train/importance_weights_std"] = importance_weights.std().item()
-            metrics["train/importance_weights_min"] = importance_weights.min().item()
-            metrics["train/importance_weights_max"] = importance_weights.max().item()
 
         # Zero gradients
         self.encoder_opt.zero_grad(set_to_none=True)
         self.critic_opt.zero_grad(set_to_none=True)
 
-        critic_loss.backward(retain_graph=True)
+        critic_loss.backward()
 
         # Gradient clipping
         encoder_grad_norm = torch.nn.utils.clip_grad_norm_(self.encoders.parameters(), self.cfg.critic_grad_clip_norm)
         critic_grad_norm = torch.nn.utils.clip_grad_norm_(self.critic.parameters(), self.cfg.critic_grad_clip_norm)
 
         # Store gradient norms for logging
-        metrics["train/encoder_grad_norm"] = encoder_grad_norm.item()
-        metrics["train/critic_grad_norm"] = critic_grad_norm.item()
+        if log_metrics:
+            metrics["train/encoder_grad_norm"] = encoder_grad_norm.item()
+            metrics["train/critic_grad_norm"] = critic_grad_norm.item()
 
         self.encoder_opt.step()
         self.critic_opt.step()
@@ -473,37 +508,40 @@ class QAgent(nn.Module):
         loss = loss.sum(1).mean(0)
         return loss  # noqa: RET504
 
-    def update_actor(self, obs: dict[str, torch.Tensor], stddev: float):
+    def update_actor(self, obs: dict[str, torch.Tensor], stddev: float, *, log_metrics: bool = True):
         metrics = {}
 
-        # Compute actor loss and get the actions used (single actor call)
-        (
-            actor_loss_total,
-            actor_loss_base,
-            combined_action,
-            action_pred,
-            action_l2_penalty,
-        ) = self._compute_actor_loss(obs, stddev)
+        with self._freeze_critic():
+            # Compute actor loss and get the actions used (single actor call)
+            (
+                actor_loss_total,
+                actor_loss_base,
+                combined_action,
+                action_pred,
+                action_l2_penalty,
+            ) = self._compute_actor_loss(obs, stddev)
 
-        metrics["train/actor_loss_base"] = actor_loss_base.item()
-        metrics["train/actor_loss_total"] = actor_loss_total.item()
-        # Store residual actions for logging (the actual residual component we want to monitor)
-        metrics["_actions"] = action_pred.detach().cpu()
-        # Also store combined actions if needed for other purposes
-        metrics["_combined_actions"] = combined_action.detach().cpu()
+            if log_metrics:
+                metrics["train/actor_loss_base"] = actor_loss_base.item()
+                metrics["train/actor_loss_total"] = actor_loss_total.item()
+                # Store residual actions for logging (the actual residual component we want to monitor)
+                metrics["_actions"] = action_pred.detach().cpu()
+                # Also store combined actions if needed for other purposes
+                metrics["_combined_actions"] = combined_action.detach().cpu()
 
-        # Log L2 regularization penalty if applied
-        if self.cfg.actor.action_l2_reg_weight > 0:
-            metrics["train/actor_l2_penalty"] = action_l2_penalty.item()
+                # Log L2 regularization penalty if applied
+                if self.cfg.actor.action_l2_reg_weight > 0:
+                    metrics["train/actor_l2_penalty"] = action_l2_penalty.item()
 
-        self.actor_opt.zero_grad(set_to_none=True)
-        actor_loss_total.backward()
+            self.actor_opt.zero_grad(set_to_none=True)
+            actor_loss_total.backward()
 
         # Gradient clipping
         actor_grad_norm = torch.nn.utils.clip_grad_norm_(self.actor.parameters(), self.cfg.actor_grad_clip_norm)
 
         # Store gradient norm for logging
-        metrics["train/actor_grad_norm"] = actor_grad_norm.item()
+        if log_metrics:
+            metrics["train/actor_grad_norm"] = actor_grad_norm.item()
 
         self.actor_opt.step()
 
@@ -515,84 +553,89 @@ class QAgent(nn.Module):
         stddev: float,
         bc_batch,
         ref_agent: QAgent,
+        *,
+        log_metrics: bool = True,
     ):
         metrics = {}
 
-        # Compute actor loss and get the actions used (single actor call)
-        (
-            actor_loss_total,
-            actor_loss_base,
-            combined_action,
-            action_pred,
-            action_l2_penalty,
-        ) = self._compute_actor_loss(obs, stddev)
+        with self._freeze_critic():
+            # Compute actor loss and get the actions used (single actor call)
+            (
+                actor_loss_total,
+                actor_loss_base,
+                combined_action,
+                action_pred,
+                action_l2_penalty,
+            ) = self._compute_actor_loss(obs, stddev)
 
-        metrics["train/actor_loss_base"] = actor_loss_base.item()
-        metrics["train/actor_loss_total"] = actor_loss_total.item()
-        # Store residual actions for logging (the actual residual component we want to monitor)
-        metrics["_actions"] = action_pred.detach().cpu()
-        # Also store combined actions if needed for other purposes
-        metrics["_combined_actions"] = combined_action.detach().cpu()
+            if log_metrics:
+                metrics["train/actor_loss_base"] = actor_loss_base.item()
+                metrics["train/actor_loss_total"] = actor_loss_total.item()
+                # Store residual actions for logging (the actual residual component we want to monitor)
+                metrics["_actions"] = action_pred.detach().cpu()
+                # Also store combined actions if needed for other purposes
+                metrics["_combined_actions"] = combined_action.detach().cpu()
 
-        # Log L2 regularization penalty if applied
-        if self.cfg.actor.action_l2_reg_weight > 0:
-            metrics["train/actor_l2_penalty"] = action_l2_penalty.item()
+                # Log L2 regularization penalty if applied
+                if self.cfg.actor.action_l2_reg_weight > 0:
+                    metrics["train/actor_l2_penalty"] = action_l2_penalty.item()
 
-        # Use config option to control whether BC loss updates encoder
-        bc_backprop_encoder = self.cfg.bc_backprop_encoder
-        bc_loss = self._compute_actor_bc_loss(bc_batch, backprop_encoder=bc_backprop_encoder)
-        assert actor_loss_total.size() == bc_loss.size()
+            # Use config option to control whether BC loss updates encoder
+            bc_backprop_encoder = self.cfg.bc_backprop_encoder
+            bc_loss = self._compute_actor_bc_loss(bc_batch, backprop_encoder=bc_backprop_encoder)
+            assert actor_loss_total.size() == bc_loss.size()
 
-        ratio = 1
-        if self.cfg.bc_loss_dynamic:
-            with torch.no_grad(), utils.eval_mode(self, ref_agent):
-                assert ref_agent.cfg.act_method == "rl"
+            ratio: float | torch.Tensor = 1
+            if self.cfg.bc_loss_dynamic:
+                with torch.no_grad(), utils.eval_mode(self, ref_agent):
+                    assert ref_agent.cfg.act_method == "rl"
 
-                # temporarily change to rl since we want to regularize actor not hybrid
-                act_method = self.cfg.act_method
-                self.cfg.act_method = "rl"
+                    # temporarily change to rl since we want to regularize actor not hybrid
+                    act_method = self.cfg.act_method
+                    self.cfg.act_method = "rl"
 
-                ref_bc_obs = bc_batch.obs.copy()  # shallow copy
-                ref_action = ref_agent.act(ref_bc_obs, eval_mode=True, cpu=False)
+                    ref_bc_obs = bc_batch.obs.copy()  # shallow copy
+                    ref_action = ref_agent.act(ref_bc_obs, eval_mode=True, cpu=False)
 
-                # we first get the ref_action and then pop the feature
-                # then we get the curr_action so that the obs["feat"] is the current feature
-                # which can be used for computing q-values
-                bc_obs = bc_batch.obs
-                curr_action = self.act(bc_obs, eval_mode=True, cpu=False)
+                    # we first get the ref_action and then pop the feature
+                    # then we get the curr_action so that the obs["feat"] is the current feature
+                    # which can be used for computing q-values
+                    bc_obs = bc_batch.obs
+                    curr_action = self.act(bc_obs, eval_mode=True, cpu=False)
 
-                curr_q = self.critic.q_value_for_policy(bc_obs["feat"], bc_obs["observation.state"], curr_action)
-                ref_q = self.critic.q_value_for_policy(bc_obs["feat"], bc_obs["observation.state"], ref_action)
+                    curr_q = self.critic.q_value_for_policy(bc_obs["feat"], bc_obs["observation.state"], curr_action)
+                    ref_q = self.critic.q_value_for_policy(bc_obs["feat"], bc_obs["observation.state"], ref_action)
 
-                ratio = (ref_q > curr_q).float().mean().item()
+                    ratio = (ref_q > curr_q).float().mean()
 
-                # recover to original act_method
-                self.cfg.act_method = act_method
+                    # recover to original act_method
+                    self.cfg.act_method = act_method
 
-        loss = actor_loss_total + (self.cfg.bc_loss_coef * ratio * bc_loss).mean()
-        self.actor_opt.zero_grad(set_to_none=True)
-        # Conditionally update encoder along with actor if BC loss should backprop
-        if bc_backprop_encoder:
-            self.encoder_opt.zero_grad(set_to_none=True)
+            loss = actor_loss_total + (self.cfg.bc_loss_coef * ratio * bc_loss).mean()
+            self.actor_opt.zero_grad(set_to_none=True)
+            # Conditionally update encoder along with actor if BC loss should backprop
+            if bc_backprop_encoder:
+                self.encoder_opt.zero_grad(set_to_none=True)
 
-        loss.backward()
+            loss.backward()
 
         # Gradient clipping
-        metrics["train/actor_grad_norm"] = torch.nn.utils.clip_grad_norm_(
-            self.actor.parameters(), self.cfg.actor_grad_clip_norm
-        ).item()
-
+        actor_grad_norm = torch.nn.utils.clip_grad_norm_(self.actor.parameters(), self.cfg.actor_grad_clip_norm)
         if bc_backprop_encoder:
-            metrics["train/encoder_grad_norm"] = torch.nn.utils.clip_grad_norm_(
+            encoder_grad_norm = torch.nn.utils.clip_grad_norm_(
                 self.encoders.parameters(), self.cfg.actor_grad_clip_norm
-            ).item()
+            )
 
         if bc_backprop_encoder:
             self.encoder_opt.step()
         self.actor_opt.step()
 
-        metrics["rft/bc_loss"] = bc_loss.mean().item()
-        metrics["rft/ratio"] = ratio
+        if log_metrics:
+            metrics["train/actor_grad_norm"] = actor_grad_norm.item()
+            if bc_backprop_encoder:
+                metrics["train/encoder_grad_norm"] = encoder_grad_norm.item()
+            metrics["rft/bc_loss"] = bc_loss.mean().item()
+            metrics["rft/ratio"] = ratio.item() if isinstance(ratio, torch.Tensor) else ratio
         return metrics
 
     def update(
@@ -602,6 +645,9 @@ class QAgent(nn.Module):
         update_actor,
         bc_batch=None,
         ref_agent: QAgent | None = None,
+        *,
+        log_metrics: bool = True,
+        compute_td_errors: bool = True,
     ):
         obs: dict[str, torch.Tensor] = batch["obs"]
         action: torch.Tensor = batch["action"]
@@ -619,7 +665,8 @@ class QAgent(nn.Module):
             next_obs["feat"] = self._encode(next_obs, augment=True)
 
         metrics = {}
-        metrics["data/batch_R"] = reward.mean().item()
+        if log_metrics:
+            metrics["data/batch_R"] = reward.mean().item()
 
         # Extract importance sampling weights if available (for prioritized experience replay)
         importance_weights = batch.get("_weight", None)
@@ -632,6 +679,8 @@ class QAgent(nn.Module):
             next_obs=next_obs,
             stddev=stddev,
             importance_weights=importance_weights,
+            log_metrics=log_metrics,
+            compute_td_errors=compute_td_errors,
         )
         utils.soft_update_params(self.critic, self.critic_target, self.cfg.critic_target_tau)
         metrics.update(critic_metric)
@@ -643,10 +692,10 @@ class QAgent(nn.Module):
         obs["feat"] = obs["feat"].detach()
 
         if bc_batch is None:
-            actor_metric = self.update_actor(obs, stddev)
+            actor_metric = self.update_actor(obs, stddev, log_metrics=log_metrics)
         else:
             assert ref_agent is not None
-            actor_metric = self.update_actor_rft(obs, stddev, bc_batch, ref_agent)
+            actor_metric = self.update_actor_rft(obs, stddev, bc_batch, ref_agent, log_metrics=log_metrics)
 
         utils.soft_update_params(self.actor, self.actor_target, self.cfg.critic_target_tau)
         metrics.update(actor_metric)

@@ -90,6 +90,7 @@ class RobosuiteGymWrapper:
         camera_size: int = 84,
         render_size: tuple[int, int] | int | None = None,
         env_id: int = 0,
+        uint8_images: bool = False,
     ):
         # ------------------------------------------------------------------
         # Allow common aliases used in the Robomimic literature.
@@ -122,6 +123,7 @@ class RobosuiteGymWrapper:
         else:
             self.render_size = render_size
         self.env_id = env_id
+        self.uint8_images = uint8_images
 
         # ------------------------------------------------------------------
         # Episode horizon -- override for some long-running DexMimicGen tasks.
@@ -237,14 +239,33 @@ class RobosuiteGymWrapper:
         # Setup observation space based on actual observation shapes
         obs_spaces = {}
         for key, value in sample_obs.items():
-            obs_spaces[key] = gym.spaces.Box(
-                low=-np.inf if "state" in key else 0.0,
-                high=np.inf if "state" in key else 1.0,
-                shape=value.shape,
-                dtype=value.dtype,
-            )
+            if value.dtype == np.uint8:
+                obs_spaces[key] = gym.spaces.Box(
+                    low=0,
+                    high=255,
+                    shape=value.shape,
+                    dtype=np.uint8,
+                )
+            else:
+                obs_spaces[key] = gym.spaces.Box(
+                    low=-np.inf if "state" in key else 0.0,
+                    high=np.inf if "state" in key else 1.0,
+                    shape=value.shape,
+                    dtype=value.dtype,
+                )
 
         self.observation_space = gym.spaces.Dict(obs_spaces)
+
+    def _process_image(self, img: np.ndarray) -> np.ndarray:
+        """Convert raw robosuite (H, W, C) image into uint8 (H, W, C) or float32 (C, H, W)."""
+        if self.uint8_images:
+            if img.dtype != np.uint8:
+                raise ValueError(f"Expected uint8 camera image when uint8_images=True, got {img.dtype}")
+            if not img.flags.c_contiguous:
+                img = np.ascontiguousarray(img)
+            return img
+        img = img.astype(np.float32) / 255.0
+        return np.transpose(img, (2, 0, 1))  # (H, W, C) -> (C, H, W)
 
     def _process_obs_for_space_inference(self, obs):
         """Process observations for space inference without storing _last_obs."""
@@ -271,12 +292,8 @@ class RobosuiteGymWrapper:
             robosuite_key = f"{camera_name}_image"
 
             if robosuite_key in obs:
-                img = obs[robosuite_key]
-                img = img.astype(np.float32) / 255.0
-                img = np.transpose(img, (2, 0, 1))  # (H, W, C) -> (C, H, W)
-
                 clean_key = img_key.replace("_image", "")
-                processed_obs[f"observation.images.{clean_key}"] = img
+                processed_obs[f"observation.images.{clean_key}"] = self._process_image(obs[robosuite_key])
 
         return processed_obs
 
@@ -357,15 +374,12 @@ class RobosuiteGymWrapper:
             camera_name = img_key.replace("_image", "")
             robosuite_key = f"{camera_name}_image"
 
-            # Robosuite images are (H, W, C) in uint8, need (C, H, W) in float32
+            # Robosuite images are (H, W, C) in uint8; keep uint8 for IPC when enabled,
+            # otherwise convert to (C, H, W) in float32
             if robosuite_key in obs:
-                img = obs[robosuite_key]
-                img = img.astype(np.float32) / 255.0  # Convert to float32 and normalize
-                img = np.transpose(img, (2, 0, 1))  # (H, W, C) -> (C, H, W)
-
                 # Use the same naming convention as dataset conversion: observation.images.{clean_key}
                 clean_key = img_key.replace("_image", "")
-                processed_obs[f"observation.images.{clean_key}"] = img
+                processed_obs[f"observation.images.{clean_key}"] = self._process_image(obs[robosuite_key])
 
         # Store last obs for video recording (convert back to torch tensors on device)
         self._last_obs = {}
@@ -543,6 +557,7 @@ def make_dexmimicgen_env(
     render_size: tuple[int, int] | int | None = None,
     render_gpu_device_id: int = 0,
     env_id: int = 0,
+    uint8_images: bool = False,
 ):
     """Factory function to create a DexMimicGen environment for vectorization."""
 
@@ -554,6 +569,7 @@ def make_dexmimicgen_env(
             camera_size=camera_size,
             render_size=render_size,
             env_id=env_id,
+            uint8_images=uint8_images,
         )
 
     return _make
@@ -563,12 +579,48 @@ class VectorizedEnvWrapper:
     """Simple wrapper around gymnasium vectorized environments to add rendering capability."""
 
     def __init__(
-        self, vec_env: gym.vector.SyncVectorEnv | gym.vector.AsyncVectorEnv, video_key: str, device: str = "cpu"
+        self,
+        vec_env: gym.vector.SyncVectorEnv | gym.vector.AsyncVectorEnv,
+        video_key: str,
+        device: str = "cpu",
+        uint8_images: bool = False,
     ):
         self.vec_env = vec_env
         self.video_key = video_key
         self._last_obs = None
         self.device = device
+        self._uint8_images = uint8_images
+        self._img_scale = torch.tensor(255.0, device=device, dtype=torch.float32) if uint8_images else None
+
+        if self._uint8_images and isinstance(vec_env.observation_space, gym.spaces.Dict):
+            self.observation_space = self._build_float_obs_space(vec_env.observation_space, batched=True)
+            if isinstance(vec_env.single_observation_space, gym.spaces.Dict):
+                self.single_observation_space = self._build_float_obs_space(
+                    vec_env.single_observation_space, batched=False
+                )
+
+    @staticmethod
+    def _build_float_obs_space(obs_space: gym.spaces.Dict, batched: bool) -> gym.spaces.Dict:
+        """Expose (C, H, W) float32 [0, 1] image spaces even when worker IPC uses uint8 (H, W, C)."""
+        spaces = {}
+        expected_ndim = 4 if batched else 3
+        for key, space in obs_space.spaces.items():
+            if (
+                key.startswith("observation.images.")
+                and isinstance(space, gym.spaces.Box)
+                and space.dtype == np.uint8
+                and len(space.shape) == expected_ndim
+            ):
+                if batched:
+                    n, h, w, c = space.shape
+                    new_shape = (n, c, h, w)
+                else:
+                    h, w, c = space.shape
+                    new_shape = (c, h, w)
+                spaces[key] = gym.spaces.Box(low=0.0, high=1.0, shape=new_shape, dtype=np.float32)
+            else:
+                spaces[key] = space
+        return gym.spaces.Dict(spaces)
 
     def reset(self, **kwargs):
         obs, info = self.vec_env.reset(**kwargs)
@@ -579,6 +631,19 @@ class VectorizedEnvWrapper:
     def step(self, actions):
         obs, rewards, terminated, truncated, info = self.vec_env.step(actions)
         self._last_obs = obs
+
+        # Convert terminal final_obs images back to (C, H, W) float32 in [0, 1] for downstream callers
+        if self._uint8_images and "final_obs" in info and info["final_obs"] is not None:
+            for final_obs_dict in info["final_obs"]:
+                if final_obs_dict is not None:
+                    for key, value in final_obs_dict.items():
+                        if (
+                            key.startswith("observation.images.")
+                            and isinstance(value, np.ndarray)
+                            and value.dtype == np.uint8
+                            and value.ndim == 3
+                        ):
+                            final_obs_dict[key] = np.transpose(value.astype(np.float32) / 255.0, (2, 0, 1))
 
         # Convert to torch tensors
         obs = self._convert_obs_to_torch(obs, self.device)
@@ -611,7 +676,24 @@ class VectorizedEnvWrapper:
         if isinstance(obs, dict):
             torch_obs = {}
             for key, value in obs.items():
-                if isinstance(value, np.ndarray):
+                if (
+                    self._uint8_images
+                    and key.startswith("observation.images.")
+                    and isinstance(value, np.ndarray)
+                    and value.dtype == np.uint8
+                ):
+                    t = torch.from_numpy(value).to(device)
+                    scale = (
+                        self._img_scale
+                        if self._img_scale is not None and self._img_scale.device == t.device
+                        else torch.tensor(255.0, device=t.device, dtype=torch.float32)
+                    )
+                    if t.ndim == 4:
+                        t = t.permute(0, 3, 1, 2).contiguous().float().div_(scale)
+                    elif t.ndim == 3:
+                        t = t.permute(2, 0, 1).contiguous().float().div_(scale)
+                    torch_obs[key] = t
+                elif isinstance(value, np.ndarray):
                     torch_obs[key] = torch.from_numpy(value).to(device)
                 else:
                     torch_obs[key] = value
@@ -629,6 +711,7 @@ def create_vectorized_env(
     render_size: tuple[int, int] | int | None = None,
     debug: bool = False,
     video_key: str = "observation.images.agentview",
+    uint8_images: bool = True,
 ) -> VectorizedEnvWrapper:
     """Create vectorized environment using Gymnasium's vector environments."""
 
@@ -652,7 +735,16 @@ def create_vectorized_env(
             render_gpu_device_id = visible_device_ids[env_id % num_visible_gpus]
         else:
             render_gpu_device_id = visible_device_ids[0] if visible_device_ids else 0
-        env_fns.append(make_dexmimicgen_env(env_name, camera_size, render_size, render_gpu_device_id, env_id))
+        env_fns.append(
+            make_dexmimicgen_env(
+                env_name,
+                camera_size,
+                render_size,
+                render_gpu_device_id,
+                env_id,
+                uint8_images=uint8_images,
+            )
+        )
 
     if debug:
         # Use synchronous vectorized environment for debugging
@@ -677,7 +769,7 @@ def create_vectorized_env(
     vec_env.call("set_wrapper_attr", "video_key", video_key)
 
     # Wrap with our custom wrapper for rendering
-    wrapped_env = VectorizedEnvWrapper(vec_env, video_key, device)
+    wrapped_env = VectorizedEnvWrapper(vec_env, video_key, device, uint8_images=uint8_images)
 
     # Add environment metadata for later retrieval
     wrapped_env.env_name = env_name

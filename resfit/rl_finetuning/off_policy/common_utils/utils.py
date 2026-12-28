@@ -54,9 +54,12 @@ class eval_mode:  # noqa: N801
         return False
 
 
+@torch.no_grad()
 def soft_update_params(net, target_net, tau):
-    for param, target_param in zip(net.parameters(), target_net.parameters()):
-        target_param.data.copy_(tau * param.data + (1 - tau) * target_param.data)
+    src_params = [p.data for p in net.parameters()]
+    tgt_params = [p.data for p in target_net.parameters()]
+    if tgt_params:
+        torch._foreach_lerp_(tgt_params, src_params, tau)
 
 
 def to_torch(xs, device):

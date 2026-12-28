@@ -1848,6 +1848,15 @@ wheels = [
 ]
 
 [[package]]
+name = "nvidia-npp-cu12"
+version = "12.4.1.87"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fc/07/eb84630bb58abc8bedf6dff04150000136a7fce9a0d8d26a992731f3aeba/nvidia_npp_cu12-12.4.1.87-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:e6680d2a12beca9ce91e61dd2e6121e8e77e820b09c29a419aa36b84aa7fec3a", size = 281904559, upload-time = "2025-06-05T20:08:56.751Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/8e/efdf6ffa8a63e0bc8c90d1fcbf0cd5d0e8fcc52e68de12fc79c36b587f0e/nvidia_npp_cu12-12.4.1.87-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:a586435420f08a804ebe83c09f2757d53fdee65364f2129e36d7476ab66c6197", size = 282363718, upload-time = "2025-06-05T20:09:19.678Z" },
+]
+
+[[package]]
 name = "nvidia-nvjitlink-cu12"
 version = "12.8.93"
 source = { registry = "https://pypi.org/simple" }
@@ -2902,6 +2911,7 @@ dependencies = [
     { name = "mujoco" },
     { name = "multidict" },
     { name = "numba" },
+    { name = "nvidia-npp-cu12", marker = "sys_platform == 'linux'" },
     { name = "omegaconf" },
     { name = "protobuf" },
     { name = "psutil" },
@@ -2943,6 +2953,7 @@ requires-dist = [
     { name = "mujoco", specifier = ">=3.6" },
     { name = "multidict", specifier = ">=6.0" },
     { name = "numba", specifier = ">=0.60" },
+    { name = "nvidia-npp-cu12", marker = "sys_platform == 'linux'" },
     { name = "omegaconf" },
     { name = "protobuf", specifier = ">=3.20" },
     { name = "psutil" },

@@ -103,9 +103,25 @@ class Normalize(nn.Module):
         self.features = features
         self.norm_map = norm_map
         self.stats = stats
+        self._validated_keys: set[str] = set()
         stats_buffers = create_stats_buffers(features, norm_map, stats)
         for key, buffer in stats_buffers.items():
             setattr(self, "buffer_" + key.replace(".", "_"), buffer)
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        super()._load_from_state_dict(*args, **kwargs)
+        self._validated_keys.clear()
+
+    def _validate_stats(self, key: str, norm_mode: NormalizationMode, buffer: nn.ParameterDict) -> None:
+        if norm_mode is NormalizationMode.MEAN_STD:
+            assert not torch.isinf(buffer["mean"]).any(), _no_stats_error_str("mean")
+            assert not torch.isinf(buffer["std"]).any(), _no_stats_error_str("std")
+        elif norm_mode is NormalizationMode.MIN_MAX:
+            assert not torch.isinf(buffer["min"]).any(), _no_stats_error_str("min")
+            assert not torch.isinf(buffer["max"]).any(), _no_stats_error_str("max")
+        else:
+            raise ValueError(norm_mode)
+        self._validated_keys.add(key)
 
     @torch.no_grad
     def forward(self, batch: dict[str, Tensor]) -> dict[str, Tensor]:
@@ -117,17 +133,15 @@ class Normalize(nn.Module):
             if norm_mode is NormalizationMode.IDENTITY:
                 continue
             buffer = getattr(self, "buffer_" + key.replace(".", "_"))
+            if key not in self._validated_keys:
+                self._validate_stats(key, norm_mode, buffer)
             if norm_mode is NormalizationMode.MEAN_STD:
                 mean = buffer["mean"]
                 std = buffer["std"]
-                assert not torch.isinf(mean).any(), _no_stats_error_str("mean")
-                assert not torch.isinf(std).any(), _no_stats_error_str("std")
                 batch[key] = (batch[key] - mean) / (std + 1e-8)
             elif norm_mode is NormalizationMode.MIN_MAX:
                 min = buffer["min"]
                 max = buffer["max"]
-                assert not torch.isinf(min).any(), _no_stats_error_str("min")
-                assert not torch.isinf(max).any(), _no_stats_error_str("max")
                 batch[key] = (batch[key] - min) / (max - min + 1e-8)
                 batch[key] = batch[key] * 2 - 1
             else:
@@ -148,9 +162,25 @@ class Unnormalize(nn.Module):
         self.features = features
         self.norm_map = norm_map
         self.stats = stats
+        self._validated_keys: set[str] = set()
         stats_buffers = create_stats_buffers(features, norm_map, stats)
         for key, buffer in stats_buffers.items():
             setattr(self, "buffer_" + key.replace(".", "_"), buffer)
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        super()._load_from_state_dict(*args, **kwargs)
+        self._validated_keys.clear()
+
+    def _validate_stats(self, key: str, norm_mode: NormalizationMode, buffer: nn.ParameterDict) -> None:
+        if norm_mode is NormalizationMode.MEAN_STD:
+            assert not torch.isinf(buffer["mean"]).any(), _no_stats_error_str("mean")
+            assert not torch.isinf(buffer["std"]).any(), _no_stats_error_str("std")
+        elif norm_mode is NormalizationMode.MIN_MAX:
+            assert not torch.isinf(buffer["min"]).any(), _no_stats_error_str("min")
+            assert not torch.isinf(buffer["max"]).any(), _no_stats_error_str("max")
+        else:
+            raise ValueError(norm_mode)
+        self._validated_keys.add(key)
 
     @torch.no_grad
     def forward(self, batch: dict[str, Tensor]) -> dict[str, Tensor]:
@@ -162,17 +192,15 @@ class Unnormalize(nn.Module):
             if norm_mode is NormalizationMode.IDENTITY:
                 continue
             buffer = getattr(self, "buffer_" + key.replace(".", "_"))
+            if key not in self._validated_keys:
+                self._validate_stats(key, norm_mode, buffer)
             if norm_mode is NormalizationMode.MEAN_STD:
                 mean = buffer["mean"]
                 std = buffer["std"]
-                assert not torch.isinf(mean).any(), _no_stats_error_str("mean")
-                assert not torch.isinf(std).any(), _no_stats_error_str("std")
                 batch[key] = batch[key] * std + mean
             elif norm_mode is NormalizationMode.MIN_MAX:
                 min = buffer["min"]
                 max = buffer["max"]
-                assert not torch.isinf(min).any(), _no_stats_error_str("min")
-                assert not torch.isinf(max).any(), _no_stats_error_str("max")
                 batch[key] = (batch[key] + 1) / 2
                 batch[key] = batch[key] * (max - min) + min
             else:

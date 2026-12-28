@@ -34,8 +34,10 @@ import json
 import logging
 import multiprocessing as mp
 import os
+import queue
 import re
 import shutil
+import threading
 import time
 from dataclasses import asdict, is_dataclass
 from datetime import datetime
@@ -55,6 +57,11 @@ from termcolor import colored
 
 import wandb
 from resfit.dexmg.environments.dexmg import VectorizedEnvWrapper, create_vectorized_env
+from resfit.lerobot.dataset.fast_dataset import (
+    FastLeRobotDataset,
+    dataloader_worker_init,
+    preload_torchcodec_npp,
+)
 from resfit.lerobot.policies.factory import make_policy, make_policy_config
 from resfit.lerobot.policies.pretrained import PreTrainedPolicy
 from resfit.lerobot.utils.load_policy import load_checkpoint, save_checkpoint
@@ -214,6 +221,20 @@ parser.add_argument(
     ),
 )
 
+# Dataset loading options
+parser.add_argument(
+    "--preload_images",
+    action="store_true",
+    default=False,
+    help="Pre-decode all dataset images into uint8 host RAM via TorchCodec for maximum GPU utilization on fast GPUs.",
+)
+parser.add_argument(
+    "--use_lerobot_dataset",
+    action="store_true",
+    default=False,
+    help="Use stock LeRobotDataset instead of FastLeRobotDataset.",
+)
+
 args_cli = parser.parse_args()
 
 # -------------------------------------------------
@@ -233,6 +254,20 @@ logger = logging.getLogger(__name__)
 # -----------------------------------------------------------------------------
 # Evaluation helpers
 # -----------------------------------------------------------------------------
+
+
+def _load_rollout_font():
+    """Load and cache the PIL font used for rollout video annotations."""
+    try:
+        return ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 10)
+    except Exception:
+        try:
+            return ImageFont.load_default()
+        except Exception:
+            return None
+
+
+_ROLLOUT_FONT = _load_rollout_font()
 
 
 def _annotate_frame(
@@ -299,83 +334,131 @@ def _run_rollouts(
     logger.info(f"Running rollouts with environment: {env_name}")
     logger.info(f"Starting evaluation: {num_episodes} episodes using {num_parallel_envs} parallel environments")
 
-    # Try to load a font for text annotations
-    try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 10)
-    except:
-        try:
-            font = ImageFont.load_default()
-        except:
-            font = None
-
-    # Create video writer at the beginning
+    # Create video path & async FIFO writer thread
     now = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     parent_dir = save_dir / f"eval_{env_name.lower()}" / run_start_time
     parent_dir.mkdir(parents=True, exist_ok=True)
     video_path = parent_dir / f"eval_step_{step}_{now}.mp4"
 
-    video_writer = imageio.get_writer(video_path.as_posix(), fps=20)
+    video_queue: queue.Queue = queue.Queue(maxsize=16)
+    worker_error: list[BaseException] = []
+
+    def _video_worker() -> None:
+        video_writer = None
+        try:
+            video_writer = imageio.get_writer(video_path.as_posix(), fps=20)
+            while True:
+                item = video_queue.get()
+                if item is None:
+                    break
+                ep_frames, env_idx_w, ep_num, total_eps, is_success_w = item
+                for step_idx, frame in enumerate(ep_frames):
+                    annotated_frame = _annotate_frame(
+                        frame=frame,
+                        env_idx=env_idx_w,
+                        episode_num=ep_num,
+                        total_episodes=total_eps,
+                        episode_step=step_idx + 1,
+                        is_success=is_success_w,
+                        font=_ROLLOUT_FONT,
+                    )
+                    video_writer.append_data(annotated_frame)
+        except BaseException as exc:
+            worker_error.append(exc)
+            # Drain queue so a blocked producer can never deadlock on a full bounded queue
+            while True:
+                try:
+                    video_queue.get_nowait()
+                except queue.Empty:
+                    break
+        finally:
+            if video_writer is not None:
+                try:
+                    video_writer.close()
+                except BaseException as exc:
+                    if not worker_error:
+                        worker_error.append(exc)
+
+    def _enqueue_video(item: Any) -> None:
+        while True:
+            if worker_error:
+                raise worker_error[0]
+            try:
+                video_queue.put(item, timeout=0.5)
+                return
+            except queue.Full:
+                if not video_thread.is_alive():
+                    raise RuntimeError("Video writer thread terminated unexpectedly")
 
     obs, _ = env.reset()
     episode_frames = [[] for _ in range(num_parallel_envs)]
     episode_steps = [0] * num_parallel_envs
 
-    while done_episodes < num_episodes:
-        # Run episodes in parallel until we complete the required number
-        with torch.inference_mode():
-            # Convert numpy observations to PyTorch tensors for the policy
-            action = policy.select_action(obs)
+    video_thread = threading.Thread(target=_video_worker, daemon=False)
+    video_thread.start()
 
-        obs, reward, terminated, truncated, info = env.step(action)
+    try:
+        while done_episodes < num_episodes:
+            # Run episodes in parallel until we complete the required number
+            with torch.inference_mode():
+                # Convert numpy observations to PyTorch tensors for the policy
+                action = policy.select_action(obs)
 
-        frames = env.render()
-        for env_idx in range(num_parallel_envs):
-            episode_frames[env_idx].append(frames[env_idx])
-            episode_steps[env_idx] += 1
+            obs, reward, terminated, truncated, info = env.step(action)
 
-        total_steps += num_parallel_envs
+            frames = env.render()
+            for env_idx in range(num_parallel_envs):
+                episode_frames[env_idx].append(frames[env_idx])
+                episode_steps[env_idx] += 1
 
-        done = terminated | truncated
+            total_steps += num_parallel_envs
 
-        if any(done):
-            terminated_envs = torch.where(done)[0]
-            success_envs = torch.where(reward == 1.0)[0]
+            done = terminated | truncated
+            done_list = done.tolist()
 
-            # Reset policy hidden state for the terminated envs.
-            policy.reset(env_ids=terminated_envs)
+            if any(done_list):
+                reward_list = reward.tolist()
+                terminated_envs = [i for i, d in enumerate(done_list) if d]
 
-            # Annotate and write frames for completed episodes immediately
-            for env_idx in terminated_envs:
-                env_idx_int = env_idx.item()
-                is_success = env_idx in success_envs
-                done_episodes += 1
-                successes += int(is_success)
+                # Reset policy hidden state for the terminated envs.
+                policy.reset(env_ids=terminated_envs)
 
-                # Annotate each frame in this episode and write to video
-                for step_idx, frame in enumerate(episode_frames[env_idx_int]):
-                    annotated_frame = _annotate_frame(
-                        frame=frame,
-                        env_idx=env_idx_int,
-                        episode_num=done_episodes,
-                        total_episodes=num_episodes,
-                        episode_step=step_idx + 1,
-                        is_success=is_success,
-                        font=font,
+                # Enqueue completed episode frames for background annotation & writing
+                for env_idx_int in terminated_envs:
+                    is_success = bool(reward_list[env_idx_int] == 1.0)
+                    done_episodes += 1
+                    successes += int(is_success)
+
+                    _enqueue_video(
+                        (
+                            episode_frames[env_idx_int],
+                            env_idx_int,
+                            done_episodes,
+                            num_episodes,
+                            is_success,
+                        )
                     )
-                    # Write frame immediately to video
-                    video_writer.append_data(annotated_frame)
 
-                # Reset for next episode
-                episode_frames[env_idx_int] = []
-                episode_steps[env_idx_int] = 0
+                    # Reset for next episode with a fresh list so queued frames are never mutated
+                    episode_frames[env_idx_int] = []
+                    episode_steps[env_idx_int] = 0
 
-        if total_steps % 1_000 == 0:
-            logger.info(
-                f"Total steps: {total_steps}, done episodes: {done_episodes}, successes: {successes}, "
-                f"FPS: {total_steps / (time.perf_counter() - start_time):.1f}"
-            )
+            if total_steps % 1_000 == 0:
+                logger.info(
+                    f"Total steps: {total_steps}, done episodes: {done_episodes}, successes: {successes}, "
+                    f"FPS: {total_steps / (time.perf_counter() - start_time):.1f}"
+                )
+    finally:
+        while video_thread.is_alive():
+            try:
+                video_queue.put(None, timeout=0.5)
+                break
+            except queue.Full:
+                continue
+        video_thread.join()
 
-    video_writer.close()
+    if worker_error:
+        raise worker_error[0]
 
     success_rate = successes / done_episodes if done_episodes > 0 else 0.0
 
@@ -539,17 +622,34 @@ def main(cfg: argparse.Namespace):
     # Determine delta-timestamps from policy indices & dataset fps
     delta_timestamps = resolve_delta_timestamps(policy_cfg, ds_meta)
 
-    logger.info("Building LeRobotDataset with inferred delta-timestamps…")
-
     image_transforms_config = ImageTransformsConfig(enable=True)
     image_transforms = ImageTransforms(image_transforms_config)
 
-    dataset = LeRobotDataset(
-        cfg.dataset,
-        delta_timestamps=delta_timestamps,
-        download_videos=True,
-        image_transforms=image_transforms,
-    )
+    preload_torchcodec_npp()
+
+    if not cfg.use_lerobot_dataset:
+        logger.info("Building FastLeRobotDataset with inferred delta-timestamps…")
+        camera_keys = (
+            [f"observation.images.{c}" for c in cfg.policy_cameras] if cfg.policy_cameras is not None else None
+        )
+        dataset = FastLeRobotDataset(
+            cfg.dataset,
+            delta_timestamps=delta_timestamps,
+            image_transforms=image_transforms,
+            camera_keys=camera_keys,
+            include_state=not cfg.disable_proprioceptive_obs,
+            preload_images=cfg.preload_images,
+            share_memory=cfg.num_workers > 0,
+            download_videos=True,
+        )
+    else:
+        logger.info("Building LeRobotDataset with inferred delta-timestamps…")
+        dataset = LeRobotDataset(
+            cfg.dataset,
+            delta_timestamps=delta_timestamps,
+            download_videos=True,
+            image_transforms=image_transforms,
+        )
 
     # ---------------------------------------------------------------------
     # Dataloader
@@ -563,6 +663,7 @@ def main(cfg: argparse.Namespace):
         drop_last=True,
         persistent_workers=cfg.num_workers > 0,
         prefetch_factor=4 if cfg.num_workers > 0 else None,
+        worker_init_fn=dataloader_worker_init if cfg.num_workers > 0 else None,
     )
     dl_iter = cycle(dataloader)
 
@@ -570,6 +671,7 @@ def main(cfg: argparse.Namespace):
     # Policy + optimizer
     # ---------------------------------------------------------------------
     policy = make_policy(policy_cfg, ds_meta=ds_meta)
+    policy.to(device)
     policy.train()
 
     # Print the policy config
@@ -579,7 +681,12 @@ def main(cfg: argparse.Namespace):
     lr_default = getattr(policy_cfg, "optimizer_lr", 1e-4)
     wd_default = getattr(policy_cfg, "optimizer_weight_decay", 0.0)
 
-    optimizer = torch.optim.AdamW(policy.get_optim_params(), lr=lr_default, weight_decay=wd_default)
+    optimizer = torch.optim.AdamW(
+        policy.get_optim_params(),
+        lr=lr_default,
+        weight_decay=wd_default,
+        fused=(device.type == "cuda"),
+    )
 
     # ---------------------------------------------------------------------
     # Optional WandB
@@ -755,7 +862,10 @@ def main(cfg: argparse.Namespace):
         # ------------------------------------------------------------------
         update_t0 = time.perf_counter()
 
-        loss, _ = policy.forward(batch)
+        if getattr(policy, "name", None) == "act":
+            loss, _ = policy.forward(batch, compute_loss_dict=False)
+        else:
+            loss, _ = policy.forward(batch)
         loss.backward()
 
         torch.nn.utils.clip_grad_norm_(policy.parameters(), cfg.grad_clip_norm)
@@ -769,9 +879,8 @@ def main(cfg: argparse.Namespace):
         # ------------------------------------------------------------------
         # Logging ----------------------------------------------------------
         # ------------------------------------------------------------------
-        loss_val = loss.item()
-
         if step % cfg.log_freq == 0:
+            loss_val = loss.item()
             msg = (
                 f"[step {step:>6d}/{cfg.steps}]"
                 f" loss: {loss_val:.4f}"
