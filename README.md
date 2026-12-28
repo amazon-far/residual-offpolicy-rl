@@ -19,8 +19,11 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 #### 2. Install dependencies and create virtual environment
 
 ```bash
+git submodule update --init
 uv sync
 ```
+
+The submodules in `third_party/` are robosuite, DexMimicGen and MimicGen, which `uv sync` installs in editable mode.
 
 There is no need to activate the environment: `uv run` uses it automatically. Run all commands from the repo root. The launch scripts already use `uv run`, e.g. `./resfit/lerobot/shell/launch_act_square.sh`.
 
@@ -45,6 +48,16 @@ uv run wandb login
 
 ```bash
 uv run python -c "import torch; print(torch.cuda.is_available())"
+```
+
+#### 5. Convert the datasets
+
+The datasets on Hugging Face are in LeRobot v2.1 format, and the LeRobot version used here only loads v3.0. Convert each dataset once before you train on it. This downloads the dataset and writes the converted copy to your local LeRobot cache:
+
+```bash
+uv run python -m lerobot.datasets.v30.convert_dataset_v21_to_v30 \
+    --repo-id=ankile/dexmg-two-arm-coffee \
+    --push-to-hub=false
 ```
 
 ## Launch training

@@ -15,7 +15,7 @@ dependencies = [
     # Simulation
     "mujoco>=3.6",
     "gymnasium>=1.1.1,<2",
-    "mink>=1.0",
+    "mink==0.0.7",  # robosuite's humanoid controller does not work with mink 1.x
 
     # ML / diffusion
     "diffusers>=0.33",
@@ -78,9 +78,11 @@ packages = ["resfit"]
 torch = { index = "pytorch-cu128" }
 torchvision = { index = "pytorch-cu128" }
 torchcodec = { index = "pytorch-cu128" }
-robosuite = { git = "https://github.com/ARISE-Initiative/robosuite", rev = "77a4751233c29456a5381209e30dd0dbf39a6557" }
-dexmimicgen = { git = "https://github.com/NVlabs/dexmimicgen.git", rev = "e606f36a38b1d4ba8f56d06d6c0cd059b20ebbaf" }
-mimicgen = { git = "https://github.com/NVlabs/mimicgen.git", branch = "main" }
+# Editable, because a normal install leaves out files we need: the DexMimicGen and MimicGen assets,
+# `dexmimicgen.utils`, and the robosuite controller for the humanoid tasks (coffee, pouring, can sorting)
+robosuite = { path = "third_party/robosuite", editable = true }
+dexmimicgen = { path = "third_party/dexmimicgen", editable = true }
+mimicgen = { path = "third_party/mimicgen", editable = true }
 
 [[tool.uv.index]]
 name = "pytorch-cu128"
