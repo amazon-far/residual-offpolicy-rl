@@ -44,7 +44,7 @@ import wandb
 from resfit.dexmg.environments.dexmg import create_vectorized_env
 from resfit.lerobot.policies.act.configuration_act import ACTConfig
 from resfit.lerobot.policies.act.modeling_act import ACTPolicy
-from resfit.lerobot.utils.load_policy import download_policy_from_wandb, load_policy
+from resfit.lerobot.utils.load_policy import load_policy, resolve_policy_path
 from resfit.rl_finetuning.config.residual_td3 import ResidualTD3DexmgConfig
 from resfit.rl_finetuning.off_policy.common_utils import utils
 from resfit.rl_finetuning.off_policy.rl.q_agent import QAgent
@@ -217,10 +217,10 @@ def main(cfg: ResidualTD3DexmgConfig):
     # for residual learning.
     # ---------------------------------------------------------------------
     assert "base_policy" in cfg, "Base policy configuration is required"
-    policy_dir, _ = download_policy_from_wandb(
-        cfg.base_policy.wandb_id,
-        step=cfg.base_policy.wt_type,
-        artifact_version=cfg.base_policy.wt_version,
+    policy_dir = resolve_policy_path(
+        cfg.base_policy.pretrained_path,
+        wt_type=cfg.base_policy.wt_type,
+        wt_version=cfg.base_policy.wt_version,
     )
 
     base_policy: ACTPolicy = load_policy(policy_dir)
@@ -644,7 +644,7 @@ def main(cfg: ResidualTD3DexmgConfig):
         "image_keys": image_keys,
         "n_step": cfg.algo.n_step,
         "gamma": cfg.algo.gamma,
-        "base_policy_wandb_id": cfg.base_policy.wandb_id,
+        "base_policy_pretrained_path": cfg.base_policy.pretrained_path,
         "sampling_strategy": cfg.algo.sampling_strategy,
         "normalized_actions": True,
         "batch_size": offline_batch_size,

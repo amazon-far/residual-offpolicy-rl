@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import torch
@@ -12,6 +13,8 @@ import wandb
 
 from resfit.lerobot.policies.act.modeling_act import ACTPolicy
 from resfit.lerobot.policies.diffusion.modeling_diffusion import DiffusionPolicy
+
+logger = logging.getLogger(__name__)
 
 
 def download_policy_from_wandb(
@@ -49,6 +52,43 @@ def download_policy_from_wandb(
         raise FileNotFoundError(f"Policy directory not found inside downloaded artifact: {policy_dir}")
 
     return policy_dir, checkpoint_step
+
+
+def resolve_policy_path(
+    pretrained_path: str,
+    wt_type: str = "best",
+    wt_version: str = "latest",
+) -> Path:
+    """Resolve a pretrained_path to a local directory containing config.json + model.safetensors.
+
+    Supports:
+    - Local directory (if path exists on disk)
+    - HuggingFace Hub repo ID (e.g. "ankile/resfit-act-square")
+    - W&B artifact reference (e.g. "robomimic-square-bc/dzbkdpwp")
+    """
+    # 1. Local directory
+    p = Path(pretrained_path)
+    if p.is_dir():
+        if not (p / "config.json").exists():
+            raise FileNotFoundError(f"Local directory '{p}' exists but has no config.json")
+        logger.info(f"Loading policy from local directory: {p}")
+        return p
+
+    # 2. HuggingFace Hub repo
+    from huggingface_hub import hf_hub_download, repo_exists
+
+    if repo_exists(pretrained_path, repo_type="model"):
+        logger.info(f"Downloading policy from HuggingFace Hub: {pretrained_path}")
+        config_path = hf_hub_download(pretrained_path, "config.json")
+        hf_hub_download(pretrained_path, "model.safetensors")
+        return Path(config_path).parent
+
+    # 3. W&B artifact reference
+    logger.info(f"Downloading policy from W&B: {pretrained_path}")
+    policy_dir, _ = download_policy_from_wandb(
+        pretrained_path, step=wt_type, artifact_version=wt_version
+    )
+    return policy_dir
 
 
 def load_policy(policy_dir: Path) -> ACTPolicy:

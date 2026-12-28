@@ -35,9 +35,9 @@ class WandBConfig:
 
 @dataclass
 class BasePolicyConfig:
-    wandb_id: str = "TODO"
-    wt_type: str = "best"
-    wt_version: str = "latest"
+    pretrained_path: str = "TODO"  # HF Hub repo, W&B "project/run_id", or local dir
+    wt_type: str = "best"       # Only used for W&B: "best", "latest", or step number
+    wt_version: str = "latest"  # Only used for W&B artifact version
 
 
 @dataclass
@@ -137,7 +137,7 @@ class ResidualTD3CanConfig(ResidualTD3DexmgConfig):
 
     base_policy: BasePolicyConfig = field(
         default_factory=lambda: BasePolicyConfig(
-            wandb_id="robomimic-can-bc/sdo8cku7",
+            pretrained_path="robomimic-can-bc/sdo8cku7",
         )
     )
 
@@ -157,7 +157,7 @@ class ResidualTD3SquareConfig(ResidualTD3DexmgConfig):
 
     base_policy: BasePolicyConfig = field(
         default_factory=lambda: BasePolicyConfig(
-            wandb_id="robomimic-square-bc/dzbkdpwp",
+            pretrained_path="ankile/resfit-act-square",
         )
     )
 
@@ -192,7 +192,7 @@ class ResidualTD3BoxCleanConfig(ResidualTD3DexmgConfig):
     )
     base_policy: BasePolicyConfig = field(
         default_factory=lambda: BasePolicyConfig(
-            wandb_id="TODO",
+            pretrained_path="TODO",
             wt_type="best",
             wt_version="latest",
         )
@@ -229,7 +229,7 @@ class ResidualTD3CoffeeConfig(ResidualTD3BoxCleanConfig):
     )
     base_policy: BasePolicyConfig = field(
         default_factory=lambda: BasePolicyConfig(
-            wandb_id="TODO",
+            pretrained_path="TODO",
             wt_type="best",
             wt_version="latest",
         )
@@ -257,7 +257,7 @@ class ResidualTD3TwoArmCanSortConfig(ResidualTD3BoxCleanConfig):
     )
     base_policy: BasePolicyConfig = field(
         default_factory=lambda: BasePolicyConfig(
-            wandb_id="TODO",
+            pretrained_path="TODO",
             wt_type="best",
             wt_version="latest",
         )
