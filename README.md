@@ -22,11 +22,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 uv sync
 ```
 
-#### 3. Activate the environment
-
-```bash
-source .venv/bin/activate
-```
+There is no need to activate the environment: `uv run` uses it automatically. Run all commands from the repo root. The launch scripts also work this way, e.g. `uv run bash resfit/lerobot/shell/launch_act_square.sh`.
 
 **Note:** If your system has multiple CUDA toolkit versions, `torchcodec` may fail to find the right NPP libraries. Fix by setting:
 
@@ -34,19 +30,19 @@ source .venv/bin/activate
 export LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64:$LD_LIBRARY_PATH
 ```
 
-#### 4. Log into Hugging Face and wandb
+#### 3. Log into Hugging Face and wandb
 
 Login to Hugging Face to access dataset and wandb for policy weights saving and loading:
 
 ```bash
-hf auth login
-wandb login
+uv run hf auth login
+uv run wandb login
 ```
 
-#### 5. Verify CUDA support
+#### 4. Verify CUDA support
 
 ```bash
-python -c "import torch; print(torch.cuda.is_available())"
+uv run python -c "import torch; print(torch.cuda.is_available())"
 ```
 
 ## Launch training
@@ -56,7 +52,7 @@ python -c "import torch; print(torch.cuda.is_available())"
 First we need to train the base BC policy. Taking TwoArmCoffee as an example:
 
 ```
-python resfit/lerobot/scripts/train_bc_dexmg.py \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/dexmg-two-arm-coffee \
     --policy act \
     --steps 200000 \
@@ -78,7 +74,7 @@ After training finished, set `pretrained_path` to the base policy (W&B `project_
 Next we can train our residual RL policy:
 
 ```
-python resfit/rl_finetuning/scripts/train_residual_td3.py \
+uv run python -m resfit.rl_finetuning.scripts.train_residual_td3 \
     --config-name=residual_td3_coffee_config \
     algo.prefetch_batches=4 \
     algo.n_step=5 \

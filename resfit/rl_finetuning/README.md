@@ -5,15 +5,15 @@
 Run this command from the root:
 
 ```bash
-./resfit/rl_finetuning/setup_rlpd_robosuite.sh
+uv sync
 ```
 
-This script will clone and install the required repos from LeRobot, Robosuite, and DexMimicGen, as well as install other dependencies we need.
+This installs LeRobot, Robosuite, and DexMimicGen, as well as the other dependencies we need. See the [main README](../../README.md) for the full setup.
 
 This should in theory set everython up and make you ready to launch commands. The required data from Robomimic/DexMimicGen I've already converted into the LeRobot format and upload to Huggingface, so that should be no problem. However, to ensure you don't get any throttling errors when downloading the data, please run:
 
 ```bash
-huggingface-cli login
+uv run hf auth login
 ```
 
 
@@ -22,7 +22,7 @@ huggingface-cli login
 The general command to run the code is
 
 ```bash
-python -m resfit.rl_finetuning.scripts.train_rlpd_dexmg
+uv run python -m resfit.rl_finetuning.scripts.train_rlpd_dexmg
 ```
 
 ## Other tasks
@@ -46,7 +46,7 @@ export HF_ONLINE_BUFFER_REPO=ankile/rlpd-online-buffers
 
 step 1: first run BC
 ```
-python -m resfit.lerobot.scripts.train_bc_dexmg \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/dexmg-two-arm-box-cleanup \
     --policy act \
     --steps 100000 \
@@ -63,7 +63,7 @@ python -m resfit.lerobot.scripts.train_bc_dexmg \
 
 step 2: then run residual RL
 ```
-python -m resfit.rl_finetuning.scripts.train_residual_td3 \
+uv run python -m resfit.rl_finetuning.scripts.train_residual_td3 \
     --config-name=residual_td3_box_clean_config \
     algo.n_step=3 \
     algo.num_updates_per_iteration=8 \
