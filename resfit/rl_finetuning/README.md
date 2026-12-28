@@ -62,10 +62,11 @@ uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --wandb_enable
 ```
 
-step 2: then run residual RL
+step 2: then run residual RL, with the run ID from step 1
 ```
 uv run python -m resfit.rl_finetuning.scripts.train_residual_td3 \
     --config-name=residual_td3_box_clean_config \
+    base_policy.pretrained_path=dexmg-box-clean-bc/YOUR_RUN_ID \
     algo.n_step=3 \
     algo.num_updates_per_iteration=8 \
     algo.buffer_size=300_000 \

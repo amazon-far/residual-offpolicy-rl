@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from hydra.core.config_store import ConfigStore
+from omegaconf import MISSING
 
 from resfit.rl_finetuning.config.rlpd import ActorConfig, QAgentConfig, RLPDAlgoConfig, RLPDDexmgConfig
 
@@ -35,7 +36,9 @@ class WandBConfig:
 
 @dataclass
 class BasePolicyConfig:
-    pretrained_path: str = "TODO"  # HF Hub repo, W&B "project/run_id", or local dir
+    # HF Hub repo, W&B "project/run_id", or local dir. Required: tasks without a default below need
+    # `base_policy.pretrained_path=...` on the command line, and stop with an error otherwise.
+    pretrained_path: str = MISSING
     wt_type: str = "best"       # Only used for W&B: "best", "latest", or step number
     wt_version: str = "latest"  # Only used for W&B artifact version
 
@@ -192,7 +195,7 @@ class ResidualTD3BoxCleanConfig(ResidualTD3DexmgConfig):
     )
     base_policy: BasePolicyConfig = field(
         default_factory=lambda: BasePolicyConfig(
-            pretrained_path="TODO",
+            pretrained_path=MISSING,
             wt_type="best",
             wt_version="latest",
         )
@@ -229,7 +232,7 @@ class ResidualTD3CoffeeConfig(ResidualTD3BoxCleanConfig):
     )
     base_policy: BasePolicyConfig = field(
         default_factory=lambda: BasePolicyConfig(
-            pretrained_path="TODO",
+            pretrained_path=MISSING,
             wt_type="best",
             wt_version="latest",
         )
@@ -258,7 +261,7 @@ class ResidualTD3PouringConfig(ResidualTD3BoxCleanConfig):
     )
     base_policy: BasePolicyConfig = field(
         default_factory=lambda: BasePolicyConfig(
-            pretrained_path="TODO",
+            pretrained_path=MISSING,
             wt_type="best",
             wt_version="latest",
         )
@@ -287,7 +290,7 @@ class ResidualTD3TwoArmCanSortConfig(ResidualTD3BoxCleanConfig):
     )
     base_policy: BasePolicyConfig = field(
         default_factory=lambda: BasePolicyConfig(
-            pretrained_path="TODO",
+            pretrained_path=MISSING,
             wt_type="best",
             wt_version="latest",
         )
