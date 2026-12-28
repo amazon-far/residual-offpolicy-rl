@@ -102,7 +102,7 @@ parser.add_argument(
 parser.add_argument("--steps", type=int, default=100_000, help="Total optimization steps")
 parser.add_argument("--batch_size", type=int, default=64)
 parser.add_argument("--grad_clip_norm", type=float, default=10.0)
-parser.add_argument("--num_workers", type=int, default=4)
+parser.add_argument("--num_workers", type=int, default=8)
 
 # Reproducibility / device
 parser.add_argument("--seed", type=int, default=None)
@@ -562,6 +562,7 @@ def main(cfg: argparse.Namespace):
         pin_memory=device.type != "cpu",
         drop_last=True,
         persistent_workers=cfg.num_workers > 0,
+        prefetch_factor=4 if cfg.num_workers > 0 else None,
     )
     dl_iter = cycle(dataloader)
 
@@ -726,6 +727,14 @@ def main(cfg: argparse.Namespace):
         else:
             raise ValueError(f"Unknown environment: {cfg.eval_env}. Supported environments are: {envs}")
 
+    # ------------------------------------------------------------------
+    # GPU performance flags (free speedups for fixed-size inputs) ------
+    # ------------------------------------------------------------------
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+
     while step < cfg.steps:
         # ------------------------------------------------------------------
         # Measure data loading time ----------------------------------------
@@ -771,7 +780,7 @@ def main(cfg: argparse.Namespace):
                 f" | iter: {iter_ms:.1f} ms"
             )
             logger.info(msg)
-            if wandb is not None:
+            if cfg.wandb_enable:
                 wandb.log(
                     {
                         "train/loss": loss_val,
@@ -804,7 +813,7 @@ def main(cfg: argparse.Namespace):
                 )
             )
 
-            if wandb is not None:
+            if cfg.wandb_enable:
                 # Log model-only artifact (no optimizer)
                 art_model = wandb.Artifact(name=f"run_{wandb.run.id}_model_step_{step}", type="model")
                 art_model.add_dir(str(model_dir))
@@ -847,7 +856,7 @@ def main(cfg: argparse.Namespace):
                 )
             )
 
-            if wandb is not None:
+            if cfg.wandb_enable:
                 wandb.log(
                     {
                         "eval/success_rate": success_rate,
@@ -878,14 +887,14 @@ def main(cfg: argparse.Namespace):
                     shutil.rmtree(best_dir)
                 save_checkpoint(best_dir, step, policy, optimizer)
 
-                if wandb is not None:
+                if cfg.wandb_enable:
                     # Overwrite/refresh the "best" artifact so that the most recent best checkpoint is easy to retrieve
                     art_best = wandb.Artifact(name=f"run_{wandb.run.id}_best", type="model")
                     art_best.add_dir(str(best_dir))
                     wandb.log_artifact(art_best, aliases=["best", "latest"])
 
     logger.info(colored("Training finished!", "green", attrs=["bold"]))
-    if wandb is not None:
+    if cfg.wandb_enable:
         wandb.finish()
 
     if eval_env is not None:
@@ -894,11 +903,17 @@ def main(cfg: argparse.Namespace):
     # ---------------------------------------------------------------------
     # Cleanup --------------------------------------------------------------
     # ---------------------------------------------------------------------
-    # Clean up entire run directory after successful completion (videos/logs are saved to wandb)
-    if run_cache_dir.exists():
-        logger.info(f"Cleaning up run directory: {run_cache_dir}")
-        shutil.rmtree(run_cache_dir)
-        logger.info("Run directory cleaned up successfully.")
+    # Clean up large intermediate files but keep the best checkpoint
+    # (needed for HF Hub upload or local loading).
+    best_dir = run_cache_dir / "best"
+    for child in run_cache_dir.iterdir():
+        if child == best_dir:
+            continue
+        if child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    logger.info(f"Cleaned up run directory (kept best checkpoint): {run_cache_dir}")
 
 
 if __name__ == "__main__":
