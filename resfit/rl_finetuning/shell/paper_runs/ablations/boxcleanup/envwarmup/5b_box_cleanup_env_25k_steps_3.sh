@@ -1,6 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-python -m resfit.rl_finetuning.scripts.train_residual_td3 \
+uv run python -m resfit.rl_finetuning.scripts.train_residual_td3 \
     --config-name=residual_td3_box_clean_config \
     algo.total_timesteps=300_000 \
     algo.learning_starts=25_000 \
@@ -12,4 +12,3 @@ python -m resfit.rl_finetuning.scripts.train_residual_td3 \
     wandb.group=env-warmup-25k-steps \
     seed=3 \
     debug=false
- 

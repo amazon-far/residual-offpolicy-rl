@@ -1,6 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-python -m resfit.rl_finetuning.scripts.train_residual_td3 \
+uv run python -m resfit.rl_finetuning.scripts.train_residual_td3 \
     --config-name=residual_td3_pouring_config \
     algo.prefetch_batches=4 \
     wandb.project=dexmg-pouring-final \

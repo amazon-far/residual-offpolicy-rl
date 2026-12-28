@@ -3,7 +3,7 @@
 # Launch ACT BC training for TwoArmThreePieceAssembly task from DexMimicGen
 # This script uses the two-arm three-piece assembly dataset at ankile/dexmg-two-arm-three-piece-assembly
 
-python -m resfit.lerobot.scripts.train_bc_dexmg \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/dexmg-two-arm-three-piece-assembly \
     --policy act \
     --batch_size 256 \
@@ -17,4 +17,3 @@ python -m resfit.lerobot.scripts.train_bc_dexmg \
     --eval_num_episodes 100 \
     --log_freq 100 \
     --save_freq 10_000
- 

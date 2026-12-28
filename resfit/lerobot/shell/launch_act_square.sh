@@ -3,7 +3,7 @@
 # Launch ACT BC training for Square task from Robomimic
 # This matches the example command provided by the user
 
-python -m resfit.lerobot.scripts.train_bc_dexmg \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/robomimic-mh-square-image \
     --policy act \
     --batch_size 256 \

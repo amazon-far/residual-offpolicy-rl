@@ -4,7 +4,7 @@
 # This script uses the transport dataset at ankile/mimicgen-d0-transport
 # Based on the Threading task parameters but adapted for Transport
 
-python -m resfit.lerobot.scripts.train_bc_dexmg \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/robomimic-mh-transport-image \
     --policy act \
     --batch_size 256 \

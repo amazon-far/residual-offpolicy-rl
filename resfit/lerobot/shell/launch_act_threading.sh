@@ -4,7 +4,7 @@
 # This script uses the threading dataset at ankile/mimicgen-d0-threading
 # Based on the Square task parameters but adapted for Threading
 
-python -m resfit.lerobot.scripts.train_bc_dexmg \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/mimicgen-d0-threading \
     --policy act \
     --batch_size 256 \

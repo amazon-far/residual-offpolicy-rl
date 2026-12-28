@@ -4,7 +4,7 @@
 # This script uses the lift tray dataset at ankile/dexmg-two-arm-lift-tray
 # Based on the Transport task parameters but adapted for LiftTray
 
-python -m resfit.lerobot.scripts.train_bc_dexmg \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/dexmg-two-arm-lift-tray \
     --policy act \
     --batch_size 256 \

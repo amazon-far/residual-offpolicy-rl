@@ -21,7 +21,7 @@ Key features
 
 Example
 =======
-python train_hf.py \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
   --dataset ankile/franka-lift-dataset \
   --policy diffusion \
   --wandb_enable --wandb_project my_robot_runs
@@ -923,7 +923,7 @@ if __name__ == "__main__":
     DexMimicGen/MimicGen/Robomimic environment training with high-resolution video recording and parallel environments:
 
     # Production mode (default): uses asynchronous multiprocessing for faster evaluation
-    python -m resfit.lerobot.scripts.train_bc_dexmg \
+    uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
         --dataset ankile/dexmimicgen-coffee-v1 \
         --policy act \
         --batch_size 64 --num_workers 8 \
@@ -934,7 +934,7 @@ if __name__ == "__main__":
         --eval_camera_size 84 --eval_render_size 224
 
     # Debug mode: uses synchronous environments for easier debugging with ipdb
-    python -m resfit.lerobot.scripts.train_bc_dexmg \
+    uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
         --dataset ankile/dexmimicgen-coffee-v1 \
         --policy act \
         --batch_size 64 --num_workers 8 \
@@ -946,7 +946,7 @@ if __name__ == "__main__":
         --debug
 
     # Train without proprioceptive observations (vision-only)
-    python -m resfit.lerobot.scripts.train_bc_dexmg \
+    uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
         --dataset ankile/dexmimicgen-coffee-v1 \
         --policy act \
         --batch_size 64 --num_workers 8 \

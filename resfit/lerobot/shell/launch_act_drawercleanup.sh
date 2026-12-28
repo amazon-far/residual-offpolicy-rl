@@ -4,7 +4,7 @@
 # This script uses the drawer cleanup dataset at ankile/dexmg-two-arm-drawer-cleanup
 # Based on the Transport task parameters but adapted for DrawerCleanup
 
-python -m resfit.lerobot.scripts.train_bc_dexmg \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/dexmg-two-arm-drawer-cleanup \
     --policy act \
     --batch_size 256 \

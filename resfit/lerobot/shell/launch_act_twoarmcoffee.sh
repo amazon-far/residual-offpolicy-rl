@@ -3,7 +3,7 @@
 # Launch ACT BC training for TwoArmCoffee task from DexMimicGen
 # This script uses the two-arm coffee dataset at ankile/dexmg-two-arm-coffee
 
-python -m resfit.lerobot.scripts.train_bc_dexmg \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/dexmg-two-arm-coffee \
     --policy act \
     --steps 200000 \

@@ -2,7 +2,7 @@
 
 # Launch ACT BC training for Can task from Robomimic
 
-python -m resfit.lerobot.scripts.train_bc_dexmg \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/robomimic-mh-can-image \
     --policy act \
     --batch_size 256 \

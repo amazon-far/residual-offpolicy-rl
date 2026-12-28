@@ -3,7 +3,7 @@
 # Launch ACT BC training for TwoArmThreading task from DexMimicGen
 # This script uses the two-arm threading dataset at ankile/dexmg-two-arm-threading
 
-python -m resfit.lerobot.scripts.train_bc_dexmg \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/dexmg-two-arm-threading \
     --policy act \
     --batch_size 256 \

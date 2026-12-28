@@ -7,7 +7,7 @@
 Script to convert Robomimic HDF5 trajectory data into LeRobot dataset format.
 
 Usage:
-  python convert_robomimic_to_lerobot.py --dataset /path/to/robomimic_dataset.hdf5 \\
+  uv run python -m resfit.lerobot.dataset.convert_robomimic_to_lerobot --dataset /path/to/robomimic_dataset.hdf5 \\
     --output_dir /path/to/lerobot_dataset --repo_id [your-hf-account]/dataset-name
 """
 

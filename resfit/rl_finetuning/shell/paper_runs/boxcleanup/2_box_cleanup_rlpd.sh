@@ -1,6 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-python -m resfit.rl_finetuning.scripts.train_rlpd_dexmg \
+uv run python -m resfit.rl_finetuning.scripts.train_rlpd_dexmg \
     --config-name=rlpd_box_clean_config \
     algo.prefetch_batches=4 \
     wandb.project=dexmg-box-clean-final \

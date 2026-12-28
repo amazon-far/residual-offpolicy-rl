@@ -1,6 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-python -m resfit.rl_finetuning.scripts.train_residual_td3 \
+uv run python -m resfit.rl_finetuning.scripts.train_residual_td3 \
     --config-name=residual_td3_coffee_config \
     algo.prefetch_batches=4 \
     algo.n_step=3 \
@@ -18,4 +18,3 @@ python -m resfit.rl_finetuning.scripts.train_residual_td3 \
     wandb.notes=paper_runs/ablations/coffee/nstep/3b_coffee_nstep3 \
     wandb.group=nstep3 \
     debug=false
- 

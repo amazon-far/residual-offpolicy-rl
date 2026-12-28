@@ -22,7 +22,9 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 uv sync
 ```
 
-There is no need to activate the environment: `uv run` uses it automatically. Run all commands from the repo root. The launch scripts also work this way, e.g. `uv run bash resfit/lerobot/shell/launch_act_square.sh`.
+There is no need to activate the environment: `uv run` uses it automatically. Run all commands from the repo root. The launch scripts already use `uv run`, e.g. `./resfit/lerobot/shell/launch_act_square.sh`.
+
+**Note:** `torchcodec` uses the FFmpeg libraries on your system, which `uv` does not install. Install FFmpeg first if you don't have it (e.g. `sudo apt install ffmpeg` or `conda install -c conda-forge ffmpeg`).
 
 **Note:** If your system has multiple CUDA toolkit versions, `torchcodec` may fail to find the right NPP libraries. Fix by setting:
 

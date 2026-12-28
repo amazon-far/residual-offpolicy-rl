@@ -3,7 +3,7 @@
 # Launch ACT BC training for TwoArmCanSorting task from DexMimicGen
 # This script uses the two-arm can sorting dataset at ankile/dexmg-two-arm-can-sort
 
-python -m resfit.lerobot.scripts.train_bc_dexmg \
+uv run python -m resfit.lerobot.scripts.train_bc_dexmg \
     --dataset ankile/dexmg-two-arm-can-sort-random \
     --policy act \
     --steps 200000 \

@@ -1,6 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-python -m resfit.rl_finetuning.scripts.train_rlpd_dexmg \
+uv run python -m resfit.rl_finetuning.scripts.train_rlpd_dexmg \
     --config-name=rlpd_two_arm_cansort_config \
     algo.prefetch_batches=4 \
     algo.gamma=0.995 \

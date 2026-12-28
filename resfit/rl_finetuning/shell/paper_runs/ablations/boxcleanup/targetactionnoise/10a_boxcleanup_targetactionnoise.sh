@@ -1,6 +1,6 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-python -m resfit.rl_finetuning.scripts.train_residual_td3 \
+uv run python -m resfit.rl_finetuning.scripts.train_residual_td3 \
     --config-name=residual_td3_box_clean_config \
     algo.total_timesteps=300_000 \
     agent.target_action_noise=false \
@@ -11,4 +11,3 @@ python -m resfit.rl_finetuning.scripts.train_residual_td3 \
     wandb.notes=paper_runs/ablations/boxcleanup/targetactionnoise/10a_boxcleanup_targetactionnoise \
     wandb.group=targetactionnoise \
     debug=false
- 
