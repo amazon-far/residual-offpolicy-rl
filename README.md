@@ -10,32 +10,31 @@ Paper: https://arxiv.org/abs/2509.19301
 
 ### Environment Setup
 
-#### 1. Create and Activate Conda Environment
-
-Create a new conda environment with Python 3.10:
+#### 1. Install uv (if not already installed)
 
 ```bash
-conda create -n residual python=3.10 -y
-conda activate residual
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-#### 2. Install Core Dependencies
-
-Install the RL finetuning dependencies:
+#### 2. Install dependencies and create virtual environment
 
 ```bash
-./resfit/rl_finetuning/setup_rlpd_robosuite.sh
+uv sync
 ```
 
-Install additional required packages:
+#### 3. Activate the environment
 
 ```bash
-pip install wandb
-pip install draccus==0.10.0 torchrl==0.9.2
-pip install hydra-core serial deepdiff matplotlib
+source .venv/bin/activate
 ```
 
-#### 3. Logging into Hugging Face and wandb
+**Note:** If your system has multiple CUDA toolkit versions, `torchcodec` may fail to find the right NPP libraries. Fix by setting:
+
+```bash
+export LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64:$LD_LIBRARY_PATH
+```
+
+#### 4. Log into Hugging Face and wandb
 
 Login to Hugging Face to access dataset and wandb for policy weights saving and loading:
 
@@ -44,19 +43,7 @@ hf auth login
 wandb login
 ```
 
-#### 4. Fix CUDA Support (if needed)
-
-If you encounter CUDA-related issues, clean out CPU-only installs and reinstall CUDA-enabled packages:
-
-```bash
-# Remove CPU-only torchcodec
-pip uninstall -y torchcodec
-
-# Install CUDA-enabled wheel for CUDA 12.8
-pip install --no-cache-dir torchcodec --index-url https://download.pytorch.org/whl/cu128
-```
-
-Verify CUDA is enabled:
+#### 5. Verify CUDA support
 
 ```bash
 python -c "import torch; print(torch.cuda.is_available())"
@@ -84,7 +71,7 @@ python resfit/lerobot/scripts/train_bc_dexmg.py \
     --wandb_enable
 ```
 
-After training finished, put the `wandb_project_name/run_id` into the corresponding task config in [residual_td3.py](./resfit/rl_finetuning/config/residual_td3.py).
+After training finished, set `pretrained_path` to the base policy (W&B `project_name/run_id`, Hugging Face Hub repo, or local directory) in the corresponding task config in [residual_td3.py](./resfit/rl_finetuning/config/residual_td3.py).
 
 ### Residual RL training
 

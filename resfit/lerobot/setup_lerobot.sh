@@ -1,3 +1,7 @@
+#!/usr/bin/env bash
+# DEPRECATED: This script is no longer needed. Use `uv sync` from the repo root instead.
+echo "WARNING: This script is deprecated. Run 'uv sync' from the repo root instead." >&2
+
 # Get the directory of this script and navigate to repo root
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"

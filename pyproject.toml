@@ -1,0 +1,95 @@
+[project]
+name = "resfit"
+version = "0.1.0"
+description = "Residual Off-Policy RL for Finetuning Behavior Cloning Policies"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    # PyTorch ecosystem (versions resolved from cu128 index)
+    "torch>=2.6",
+    "torchvision>=0.21",
+    "torchcodec",
+    "torchrl>=0.11",
+    "tensordict",
+
+    # Simulation
+    "mujoco>=3.6",
+    "gymnasium>=1.1.1,<2",
+    "mink>=1.0",
+
+    # ML / diffusion
+    "diffusers>=0.33",
+    "einops",
+
+    # Config / CLI
+    "draccus>=0.10",
+    "hydra-core",
+    "omegaconf",
+
+    # Data
+    "datasets>=4.0",
+    "jsonlines",
+    "av",
+
+    # Logging / experiment tracking
+    "wandb",
+    "huggingface-hub",
+
+    # Numerics
+    "numba>=0.60",
+    "llvmlite>=0.44",
+
+    # Pinned for compatibility
+    "protobuf>=3.20",
+    "multidict>=6.0",
+
+    # Media
+    "imageio-ffmpeg",
+
+    # Rendering
+    "PyOpenGL",
+    "PyOpenGL-accelerate",
+
+    # Misc utilities
+    "matplotlib",
+    "psutil",
+    "tabulate",
+    "termcolor",
+    "tqdm",
+    "ipdb",
+    "deepdiff",
+    "serial",
+
+    # Git-sourced dependencies
+    "lerobot>=0.5",
+    "robosuite",
+    "dexmimicgen",
+    "mimicgen",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["resfit"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+torchcodec = { index = "pytorch-cu128" }
+robosuite = { git = "https://github.com/ARISE-Initiative/robosuite", rev = "77a4751233c29456a5381209e30dd0dbf39a6557" }
+dexmimicgen = { git = "https://github.com/NVlabs/dexmimicgen.git", rev = "e606f36a38b1d4ba8f56d06d6c0cd059b20ebbaf" }
+mimicgen = { git = "https://github.com/NVlabs/mimicgen.git", branch = "main" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv]
+override-dependencies = [
+    "numpy>=2.0",
+    "huggingface-hub>=0.34",
+    "setuptools>=71",
+]

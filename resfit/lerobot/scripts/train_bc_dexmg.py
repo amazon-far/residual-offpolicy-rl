@@ -10,7 +10,7 @@ Key features
 3.  Delta-timestamps are **inferred automatically** from the policy's
     *_delta_indices* properties so that the dataset delivers exactly what the
     policy expects.  The utility that does the heavy-lifting lives in
-    `lerobot.common.datasets.factory.resolve_delta_timestamps`.
+    `lerobot.datasets.factory.resolve_delta_timestamps`.
 4.  Uses AdamW for optimisation (learning-rate & weight-decay are taken from the
     policy's config when available).
 5.  Optional Weights & Biases logging -- enabled via `--wandb_enable` and the
@@ -45,11 +45,11 @@ from typing import Any
 import imageio
 import numpy as np
 import torch
-from lerobot.common.datasets.factory import resolve_delta_timestamps
-from lerobot.common.datasets.lerobot_dataset import LeRobotDataset, LeRobotDatasetMetadata
-from lerobot.common.datasets.transforms import ImageTransforms, ImageTransformsConfig
-from lerobot.common.datasets.utils import cycle
-from lerobot.common.utils.random_utils import set_seed
+from lerobot.datasets.factory import resolve_delta_timestamps
+from lerobot.datasets.lerobot_dataset import LeRobotDataset, LeRobotDatasetMetadata
+from lerobot.datasets.transforms import ImageTransforms, ImageTransformsConfig
+from lerobot.datasets.utils import cycle
+from lerobot.utils.random_utils import set_seed
 from PIL import Image, ImageDraw, ImageFont
 from termcolor import colored
 

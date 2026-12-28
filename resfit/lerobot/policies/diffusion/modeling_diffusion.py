@@ -33,9 +33,9 @@ import torch.nn.functional as F  # noqa: N812
 import torchvision
 from diffusers.schedulers.scheduling_ddim import DDIMScheduler
 from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
-from lerobot.common.constants import OBS_ENV_STATE, OBS_STATE
-from lerobot.common.policies.normalize import Normalize, Unnormalize
-from lerobot.common.policies.utils import (
+from lerobot.utils.constants import OBS_ENV_STATE, OBS_STATE
+from resfit.lerobot.policies.normalize import Normalize, Unnormalize
+from lerobot.policies.utils import (
     get_device_from_parameters,
     get_dtype_from_parameters,
     get_output_shape,

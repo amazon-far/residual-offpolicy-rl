@@ -19,14 +19,14 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-from lerobot.common.datasets.lerobot_dataset import LeRobotDatasetMetadata
-from lerobot.common.datasets.utils import dataset_to_policy_features
-from lerobot.common.envs.configs import EnvConfig
-from lerobot.common.envs.utils import env_to_policy_features
-from lerobot.common.policies.pi0.configuration_pi0 import PI0Config
-from lerobot.common.policies.pi0fast.configuration_pi0fast import PI0FASTConfig
-from lerobot.common.policies.tdmpc.configuration_tdmpc import TDMPCConfig
-from lerobot.common.policies.vqbet.configuration_vqbet import VQBeTConfig
+from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
+from lerobot.datasets.utils import dataset_to_policy_features
+from lerobot.envs.configs import EnvConfig
+from lerobot.envs.utils import env_to_policy_features
+from lerobot.policies.pi0.configuration_pi0 import PI0Config
+from lerobot.policies.pi0_fast.configuration_pi0_fast import PI0FastConfig as PI0FASTConfig
+from lerobot.policies.tdmpc.configuration_tdmpc import TDMPCConfig
+from lerobot.policies.vqbet.configuration_vqbet import VQBeTConfig
 from lerobot.configs.types import FeatureType
 from torch import nn
 
@@ -40,7 +40,7 @@ def get_policy_class(name: str) -> PreTrainedPolicy:
     """Get the policy's class and config class given a name (matching the policy class' `name` attribute)."""
     if name == "tdmpc":
         raise NotImplementedError("TDMPC is not implemented in this repository.")
-        from lerobot.common.policies.tdmpc.modeling_tdmpc import TDMPCPolicy
+        from lerobot.policies.tdmpc.modeling_tdmpc import TDMPCPolicy
 
         return TDMPCPolicy
     if name == "diffusion":
@@ -53,17 +53,17 @@ def get_policy_class(name: str) -> PreTrainedPolicy:
         return ACTPolicy
     if name == "vqbet":
         raise NotImplementedError("VQBeT is not implemented in this repository.")
-        from lerobot.common.policies.vqbet.modeling_vqbet import VQBeTPolicy
+        from lerobot.policies.vqbet.modeling_vqbet import VQBeTPolicy
 
         return VQBeTPolicy
     if name == "pi0":
         raise NotImplementedError("PI0 is not implemented in this repository.")
-        from lerobot.common.policies.pi0.modeling_pi0 import PI0Policy
+        from lerobot.policies.pi0.modeling_pi0 import PI0Policy
 
         return PI0Policy
     if name == "pi0fast":
         raise NotImplementedError("PI0Fast is not implemented in this repository.")
-        from lerobot.common.policies.pi0fast.modeling_pi0fast import PI0FASTPolicy
+        from lerobot.policies.pi0_fast.modeling_pi0_fast import PI0FastPolicy as PI0FASTPolicy
 
         return PI0FASTPolicy
     raise NotImplementedError(f"Policy with name {name} is not implemented.")

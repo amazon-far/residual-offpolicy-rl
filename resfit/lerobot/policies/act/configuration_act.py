@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from lerobot.common.optim.optimizers import AdamWConfig
+from lerobot.optim.optimizers import AdamWConfig
 from lerobot.configs.types import NormalizationMode
 
 from resfit.lerobot.configs.policies import PreTrainedConfig

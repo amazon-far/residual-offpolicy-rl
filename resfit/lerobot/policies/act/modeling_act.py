@@ -31,7 +31,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F  # noqa: N812
 import torchvision
-from lerobot.common.policies.normalize import Normalize, Unnormalize
+from resfit.lerobot.policies.normalize import Normalize, Unnormalize
 from torch import Tensor, nn
 from torchvision.models._utils import IntermediateLayerGetter
 from torchvision.ops.misc import FrozenBatchNorm2d
