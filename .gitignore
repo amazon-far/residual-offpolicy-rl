@@ -7,3 +7,4 @@ offline_buffer_cache/
 online_buffer_cache/
 bc_run_*
 /run_[0-9]*/
+/data/
