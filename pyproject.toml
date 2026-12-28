@@ -6,15 +6,15 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     # PyTorch ecosystem (versions resolved from cu128 index)
-    "torch>=2.6",
-    "torchvision>=0.21",
-    "torchcodec",
+    "torch>=2.11",
+    "torchvision>=0.26",
+    "torchcodec>=0.11",
     "nvidia-npp-cu12; sys_platform == 'linux'",
-    "torchrl>=0.11",
+    "torchrl>=0.15",
     "tensordict",
 
     # Simulation
-    "mujoco>=3.6",
+    "mujoco==3.6.0",  # newer versions change the physics, and robosuite 1.5 breaks from 3.10
     "gymnasium>=1.1.1,<2",
     "mink==0.0.7",  # robosuite's humanoid controller does not work with mink 1.x
 
@@ -62,7 +62,7 @@ dependencies = [
     "serial",
 
     # Git-sourced dependencies
-    "lerobot>=0.5",
+    "lerobot[dataset]>=0.7.1",
     "robosuite",
     "dexmimicgen",
     "mimicgen",
@@ -92,7 +92,10 @@ explicit = true
 
 [tool.uv]
 override-dependencies = [
-    "numpy>=2.0",
-    "huggingface-hub>=0.34",
-    "setuptools>=71",
+    "numpy>=2.0,<2.6",
+    "huggingface-hub>=1.31,<3",
+    "setuptools>=71,<85",
+]
+constraint-dependencies = [
+    "opencv-python<5",  # shares its install folder with opencv-python-headless, which LeRobot keeps below 5
 ]

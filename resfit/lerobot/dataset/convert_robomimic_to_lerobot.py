@@ -22,8 +22,8 @@ from typing import Any
 
 import h5py
 import numpy as np
+from lerobot.datasets.io_utils import write_info
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
-from lerobot.datasets.utils import write_info
 from tqdm import tqdm
 
 
@@ -536,8 +536,8 @@ def convert_robomimic_to_lerobot(
 
             # Process each frame
             for frame_idx in range(num_frames):
-                task = env_name
                 frame_data = {
+                    "task": env_name,
                     "action": np.array(actions[frame_idx], dtype=np.float32).reshape(features["action"]["shape"]),
                     "next.done": np.array([dones[frame_idx]], dtype=bool).reshape(features["next.done"]["shape"]),
                 }
@@ -576,17 +576,19 @@ def convert_robomimic_to_lerobot(
                             )
                         frame_data[feature_key] = img_data
 
-                dataset.add_frame(frame=frame_data, task=task)
+                dataset.add_frame(frame_data)
 
             dataset.save_episode()
 
+    dataset.finalize()
+
     # Create train/test split if needed
-    total_episodes = dataset.meta.info["total_episodes"]
+    total_episodes = dataset.meta.total_episodes
     if train_ratio < 1.0:
         num_train = int(total_episodes * train_ratio)
         train_range = f"0:{num_train}"
         test_range = f"{num_train}:{total_episodes}"
-        dataset.meta.info["splits"] = {"train": train_range, "test": test_range}
+        dataset.meta.info.splits = {"train": train_range, "test": test_range}
         write_info(dataset.meta.info, dataset.root)
 
     print(f"Successfully created LeRobot dataset at {output_dir}")

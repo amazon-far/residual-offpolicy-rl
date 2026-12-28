@@ -39,16 +39,13 @@ main() {
     fi
     cd "$code"
     uv sync -q
-    # torchcodec needs the NPP libraries, which not every node has
-    uv pip install -q --target "$LOCAL/npp" nvidia-npp-cu12
     dataset=$(grep -oP -- '--dataset \K\S+' "$launch")
     if [ ! -d "$HF_HOME/lerobot/$dataset" ] || [ -d "$HF_HOME/lerobot/${dataset}_v30" ]; then
       rm -rf "$HF_HOME/lerobot/$dataset" "$HF_HOME/lerobot/${dataset}_v30"
-      uv run python -m lerobot.datasets.v30.convert_dataset_v21_to_v30 --repo-id="$dataset" --push-to-hub=false
+      uv run python -m lerobot.scripts.convert_dataset_v21_to_v30 --repo-id="$dataset" --push-to-hub=false
       rm -rf "$HF_HOME/lerobot/${dataset}_old"
     fi
   ) 9> "$LOCAL/bc-setup.lock"
-  export LD_LIBRARY_PATH=$LOCAL/npp/nvidia/npp/lib
   echo "setup finished $(date)"
 
   cd "$code"

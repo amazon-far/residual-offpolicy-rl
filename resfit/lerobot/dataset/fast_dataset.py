@@ -31,13 +31,9 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
+from lerobot.datasets.feature_utils import check_delta_timestamps, get_delta_indices
 from lerobot.datasets.lerobot_dataset import LeRobotDatasetMetadata
-from lerobot.datasets.utils import (
-    check_delta_timestamps,
-    get_delta_indices,
-    get_safe_version,
-    is_valid_version,
-)
+from lerobot.datasets.utils import get_safe_version, is_valid_version
 from lerobot.datasets.video_utils import FrameTimestampError
 
 logger = logging.getLogger(__name__)

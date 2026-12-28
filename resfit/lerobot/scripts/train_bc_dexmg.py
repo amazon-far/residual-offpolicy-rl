@@ -49,9 +49,9 @@ import numpy as np
 import torch
 from lerobot.datasets.factory import resolve_delta_timestamps
 from lerobot.datasets.lerobot_dataset import LeRobotDataset, LeRobotDatasetMetadata
-from lerobot.datasets.transforms import ImageTransforms, ImageTransformsConfig
-from lerobot.datasets.utils import cycle
+from lerobot.transforms.transforms import BatchedImageTransforms, ImageTransforms, ImageTransformsConfig
 from lerobot.utils.random_utils import set_seed
+from lerobot.utils.utils import cycle
 from PIL import Image, ImageDraw, ImageFont
 from termcolor import colored
 
@@ -233,6 +233,12 @@ parser.add_argument(
     action="store_true",
     default=False,
     help="Use stock LeRobotDataset instead of FastLeRobotDataset.",
+)
+parser.add_argument(
+    "--cpu_augmentation",
+    action="store_true",
+    default=False,
+    help="Augment images one by one in the DataLoader workers instead of in batches on the training device.",
 )
 
 args_cli = parser.parse_args()
@@ -597,7 +603,7 @@ def main(cfg: argparse.Namespace):
         logger.info(f"Selected cameras: {cfg.policy_cameras}")
 
         # Update the metadata object with filtered features
-        ds_meta.info["features"] = filtered_features
+        ds_meta.info.features = filtered_features
 
     # Filter dataset features to remove proprioceptive observations if specified
     if cfg.disable_proprioceptive_obs:
@@ -617,13 +623,14 @@ def main(cfg: argparse.Namespace):
         logger.info(f"Remaining observation keys after filtering: {remaining_obs_keys}")
 
         # Update the metadata object with filtered features
-        ds_meta.info["features"] = filtered_features
+        ds_meta.info.features = filtered_features
 
     # Determine delta-timestamps from policy indices & dataset fps
     delta_timestamps = resolve_delta_timestamps(policy_cfg, ds_meta)
 
     image_transforms_config = ImageTransformsConfig(enable=True)
-    image_transforms = ImageTransforms(image_transforms_config)
+    image_transforms = ImageTransforms(image_transforms_config) if cfg.cpu_augmentation else None
+    batch_transforms = None if cfg.cpu_augmentation else BatchedImageTransforms(image_transforms_config).to(device)
 
     preload_torchcodec_npp()
 
@@ -855,6 +862,9 @@ def main(cfg: argparse.Namespace):
         for key, val in batch.items():
             if isinstance(val, torch.Tensor):
                 batch[key] = val.to(device, non_blocking=True)
+        if batch_transforms is not None:
+            for key in ds_meta.camera_keys:
+                batch[key] = batch_transforms(batch[key])
         data_load_ms = (time.perf_counter() - data_t0) * 1000
 
         # ------------------------------------------------------------------

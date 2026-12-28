@@ -55,7 +55,7 @@ uv run python -c "import torch; print(torch.cuda.is_available())"
 The datasets on Hugging Face are in LeRobot v2.1 format, and the LeRobot version used here only loads v3.0. Convert each dataset once before you train on it. This downloads the dataset and writes the converted copy to your local LeRobot cache:
 
 ```bash
-uv run python -m lerobot.datasets.v30.convert_dataset_v21_to_v30 \
+uv run python -m lerobot.scripts.convert_dataset_v21_to_v30 \
     --repo-id=ankile/dexmg-two-arm-coffee \
     --push-to-hub=false
 ```
